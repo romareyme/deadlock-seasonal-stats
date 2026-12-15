@@ -6,9 +6,6 @@
     var root = $.GetContextPanel();
     var summary = null, nextSummaryLook = 0, published = "";
     function valid(panel) { return !!(panel && panel.IsValid && panel.IsValid()); }
-    function hasClass(panel, name) {
-        try { return !!(valid(panel) && panel.BHasClass && panel.BHasClass(name)); } catch (ignore) { return false; }
-    }
     function account(value) {
         value = String(value === undefined || value === null ? "" : value).trim();
         return /^[1-9][0-9]{0,9}$/.test(value) && Number(value) <= 4294967295 ? value : "";
@@ -43,10 +40,10 @@
         return "";
     }
     function readTeam(container) {
-        var team = { ids: [], local: false };
-        if (!valid(container)) { return team; }
+        var ids = [];
+        if (!valid(container)) { return ids; }
         var count = 0;
-        try { count = container.GetChildCount(); } catch (ignore) { return team; }
+        try { count = container.GetChildCount(); } catch (ignore) { return ids; }
         for (var i = 0; i < count && i < 16; i++) {
             var player = null;
             try { player = container.GetChild(i); } catch (ignore) { player = null; }
@@ -59,11 +56,9 @@
                 try { avatar = player.FindChildTraverse ? player.FindChildTraverse("AvatarImage") : null; } catch (ignore) {}
                 id = panelAccount(avatar);
             }
-            if (!id) { continue; }
-            team.ids.push(id);
-            if (hasClass(player, "IsLocalPlayer") || hasClass(user, "IsLocalPlayer")) { team.local = true; }
+            if (id) { ids.push(id); }
         }
-        return team;
+        return ids;
     }
     function readRoster(target) {
         if (!valid(target)) { return null; }
@@ -73,17 +68,13 @@
             t2 = target.FindChildTraverse("Team2Players");
         } catch (ignore) { return null; }
         var a = readTeam(t1), b = readTeam(t2);
-        if (a.ids.length !== 6 || b.ids.length !== 6) { return null; }
-        var seen = {}, all = a.ids.concat(b.ids);
+        if (a.length !== 6 || b.length !== 6) { return null; }
+        var seen = {}, all = a.concat(b);
         for (var i = 0; i < all.length; i++) {
             if (seen[all[i]]) { return null; }
             seen[all[i]] = true;
         }
-        var local = a.local && !b.local ? "team1" : b.local && !a.local ? "team2" : "";
-        return {
-            signature: a.ids.join(",") + "|" + b.ids.join(",") + "|" + local,
-            payload: { v: 1, team1: a.ids, team2: b.ids, local: local }
-        };
+        return { signature: a.join(",") + "|" + b.join(","), payload: { v: 1, team1: a, team2: b } };
     }
     function poll() {
         var hud = hudRoot();

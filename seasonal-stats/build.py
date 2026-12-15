@@ -35,6 +35,8 @@ DIM = '#ffefd766'
 LINE = '#ffefd714'
 GREEN = '#69e799'
 RED = '#ee5945'
+TEAM1 = '#fbdca0'
+TEAM2 = '#bdcbff'
 POINTS = '#e6d38f'
 
 PANEL_STYLE = ('flow-children: down; width: 100%; padding: 12px 14px; background-color: #10130d; '
@@ -59,7 +61,7 @@ for _side in ('Best', 'Worst'):
         REQUIRED_IDS += [f'SeasonalStats{_side}Name{_i}', f'SeasonalStats{_side}Value{_i}']
 
 HUD_REQUIRED_IDS = ['SeasonalStatsTeamRank']
-for _side in ('Friendly', 'Enemy'):
+for _side in ('Team1', 'Team2'):
     HUD_REQUIRED_IDS += [f'SeasonalStatsTeamRank{_side}{suffix}' for suffix in ('Label', 'Image', 'Name', 'Points')]
 
 
@@ -317,13 +319,14 @@ def build_team_rank_panel():
         'style': 'flow-children: right; width: 400px; horizontal-align: right; margin-right: 16px; margin-bottom: 8px;',
     })
     for side, caption, color, radius in [
-        ('Friendly', 'ВАША КОМАНДА', GREEN, 'border-radius: 4px 0px 0px 4px;'),
-        ('Enemy', 'СОПЕРНИК', RED, 'border-radius: 0px 4px 4px 0px;'),
+        ('Team1', 'КОМАНДА 1', TEAM1, 'border-radius: 4px 0px 0px 4px;'),
+        ('Team2', 'КОМАНДА 2', TEAM2, 'border-radius: 0px 4px 4px 0px;'),
     ]:
         card = add_panel(panel, 'flow-children: down; width: 50%; padding: 5px 10px; background-color: #10130de6; '
                                 f'{radius} border-left: 3px solid {color};')
-        add_label(card, caption, f'font-size: 9px; font-weight: bold; letter-spacing: 0.8px; color: {color}; '
-                                 'width: 100%;', id=f'SeasonalStatsTeamRank{side}Label')
+        add_label(card, caption, f'font-size: 10px; font-weight: bold; letter-spacing: 0.5px; color: {color}; '
+                                 'width: 100%; text-overflow: ellipsis; white-space: nowrap;',
+                  id=f'SeasonalStatsTeamRank{side}Label')
         row = add_panel(card, 'flow-children: right; width: 100%; margin-top: 2px;')
         ET.SubElement(row, 'Image', {
             'id': f'SeasonalStatsTeamRank{side}Image', 'visible': 'false', 'hittest': 'false',

@@ -1,9 +1,12 @@
 (function () {
     "use strict";
     // Shows the average rank and rank points of both teams in the Escape menu -> Players tab.
-    // The 6v6 roster comes from the pregame ranked summary (published on the UI root by
-    // seasonal_stats_roster.js, with a direct read as fallback when it is still in the tree).
+    // Roster sources, in order:
+    //   1) the 6v6 roster published on the UI root by seasonal_stats_roster.js from the pregame summary;
+    //   2) a direct read of the still-mounted pregame summary;
+    //   3) row-by-row profile-card probing in the Escape menu (works for spectators and late joiners).
     var ROSTER_ATTRIBUTE = "seasonal_stats_roster_v1";
+    var PROBE_DELAYS = [0.05, 0.15, 0.3, 0.6];
     var root = $.GetContextPanel();
     var bridgeBase = "__BRIDGE_BASE__";
     var rankNames = __RANK_NAMES__;
@@ -12,7 +15,8 @@
     var request = "", generation = 0, pending = false, pendingSignature = "", pendingIds = null;
     var retryAt = 0, cache = {}, cacheOrder = [], bridge = null;
     var summary = null, nextSummaryLook = 0;
-    var shownImages = { friendly: "", enemy: "" }, lastRenderKey = "";
+    var shownImages = { team1: "", team2: "" }, lastRenderKey = "";
+    var probe = null, probeToken = 0, probeAccounts = {}, probeTries = {}, nextProbeAt = 0, probedRoster = null;
     function valid(panel) { return !!(panel && panel.IsValid && panel.IsValid()); }
     function find(id) {
         try { return root.FindChildTraverse ? root.FindChildTraverse(id) : null; } catch (ignore) { return null; }
@@ -52,11 +56,6 @@
     function parentOf(panel) {
         try { return panel.GetParent ? panel.GetParent() : null; } catch (ignore) { return null; }
     }
-    function menuOpen() {
-        var hud = hudRoot();
-        // While the Escape menu is closed the HTML bridge stays idle; the request starts on ESC.
-        return valid(hud) ? hasClass(hud, "ShowEscapeMenu") : true;
-    }
     function documentRoot() {
         var current = root, top = root, depth = 0;
         while (valid(current) && depth++ < 32) {
@@ -75,7 +74,30 @@
         }
         return null;
     }
-    function buildRoster(team1, team2, localTeam) {
+    function menuOpen() {
+        var hud = hudRoot();
+        // While the Escape menu is closed the HTML bridge stays idle; requests start on ESC.
+        return valid(hud) ? hasClass(hud, "ShowEscapeMenu") : true;
+    }
+    function childCount(panel) {
+        try { return valid(panel) && panel.GetChildCount ? panel.GetChildCount() : 0; } catch (ignore) { return 0; }
+    }
+    function childAt(panel, index) {
+        try { return panel.GetChild(index); } catch (ignore) { return null; }
+    }
+    function findByClass(panel, className) {
+        try {
+            var list = valid(panel) && panel.FindChildrenWithClassTraverse ? panel.FindChildrenWithClassTraverse(className) : null;
+            return list && list.length ? list[0] : null;
+        } catch (ignore) { return null; }
+    }
+    function cleanText(panel) {
+        if (!valid(panel)) { return ""; }
+        var value = "";
+        try { value = String(panel.text || "").trim(); } catch (ignore) { return ""; }
+        return !value || value.charAt(0) === "{" || /[{}]/.test(value) ? "" : value;
+    }
+    function buildRoster(team1, team2) {
         if (!Array.isArray(team1) || !Array.isArray(team2) || team1.length !== 6 || team2.length !== 6) { return null; }
         var a = [], b = [], seen = {}, i, id;
         for (i = 0; i < 6; i++) {
@@ -88,18 +110,14 @@
             if (!id || seen[id]) { return null; }
             seen[id] = true; b.push(id);
         }
-        var local = localTeam === "team1" || localTeam === "team2" ? localTeam : "";
-        return {
-            signature: a.join(",") + "|" + b.join(",") + "|" + local,
-            roster: { team1: a, team2: b, localTeam: local }
-        };
+        return { signature: a.join(",") + "|" + b.join(","), roster: { team1: a, team2: b } };
     }
     function parseSharedRoster(raw) {
         if (typeof raw !== "string" || !raw.length || raw.length > 2048) { return null; }
         var data;
         try { data = JSON.parse(raw); } catch (ignore) { return null; }
         if (!data || typeof data !== "object" || data.v !== 1) { return null; }
-        return buildRoster(data.team1, data.team2, data.local);
+        return buildRoster(data.team1, data.team2);
     }
     function panelAccount(panel) {
         if (!valid(panel)) { return ""; }
@@ -112,13 +130,11 @@
         return "";
     }
     function readTeam(container) {
-        var team = { ids: [], local: false };
-        if (!valid(container)) { return team; }
-        var count = 0;
-        try { count = container.GetChildCount(); } catch (ignore) { return team; }
-        for (var i = 0; i < count && i < 16; i++) {
-            var player = null;
-            try { player = container.GetChild(i); } catch (ignore) { player = null; }
+        var ids = [];
+        if (!valid(container)) { return ids; }
+        var count = Math.min(childCount(container), 16);
+        for (var i = 0; i < count; i++) {
+            var player = childAt(container, i);
             if (!valid(player)) { continue; }
             var user = null;
             try { user = player.FindChildTraverse ? player.FindChildTraverse("UserName") : null; } catch (ignore) {}
@@ -128,11 +144,9 @@
                 try { avatar = player.FindChildTraverse ? player.FindChildTraverse("AvatarImage") : null; } catch (ignore) {}
                 id = panelAccount(avatar);
             }
-            if (!id) { continue; }
-            team.ids.push(id);
-            if (hasClass(player, "IsLocalPlayer") || hasClass(user, "IsLocalPlayer")) { team.local = true; }
+            if (id) { ids.push(id); }
         }
-        return team;
+        return ids;
     }
     function readSummaryRoster(target) {
         if (!valid(target)) { return null; }
@@ -141,9 +155,220 @@
             t1 = target.FindChildTraverse("Team1Players");
             t2 = target.FindChildTraverse("Team2Players");
         } catch (ignore) { return null; }
-        var a = readTeam(t1), b = readTeam(t2);
-        var local = a.local && !b.local ? "team1" : b.local && !a.local ? "team2" : "";
-        return buildRoster(a.ids, b.ids, local);
+        return buildRoster(readTeam(t1), readTeam(t2));
+    }
+    // Escape menu -> Players list: two Team blocks with six CitadelPlayersListEntry rows each.
+    function teamInfo() {
+        var list = find("PlayersList");
+        if (!valid(list)) { return null; }
+        var teamsPanel = null;
+        try { teamsPanel = list.FindChildTraverse("Teams"); } catch (ignore) {}
+        if (!valid(teamsPanel)) { return null; }
+        var teams = [], count = Math.min(childCount(teamsPanel), 4);
+        for (var i = 0; i < count; i++) {
+            var team = childAt(teamsPanel, i);
+            if (!valid(team)) { continue; }
+            var entries = null;
+            try { entries = team.FindChildTraverse("TeamEntries"); } catch (ignore) {}
+            if (!valid(entries)) { continue; }
+            var name = cleanText(findByClass(team, "TeamName"));
+            var rows = [], rowCount = Math.min(childCount(entries), 16);
+            for (var j = 0; j < rowCount; j++) {
+                var row = childAt(entries, j);
+                if (!valid(row)) { continue; }
+                var type = "";
+                try { type = row.paneltype || ""; } catch (ignore) {}
+                if (type && type !== "CitadelPlayersListEntry") { continue; }
+                var main = null;
+                try { main = row.FindChildTraverse("MainContents"); } catch (ignore) {}
+                if (!valid(main)) { continue; }
+                var playerName = cleanText(findByClass(main, "PlayerName"));
+                rows.push({ row: row, main: main, key: teams.length + ":" + rows.length + ":" + playerName, name: playerName });
+            }
+            if (rows.length) { teams.push({ name: name, rows: rows }); }
+        }
+        return {
+            teams: teams,
+            valid: teams.length === 2 && teams[0].rows.length === 6 && teams[1].rows.length === 6
+        };
+    }
+    function playersTabSelected() {
+        var items = [find("PlayersTab"), find("PlayersTabContents")];
+        for (var i = 0; i < items.length; i++) {
+            var item = items[i];
+            if (valid(item) && typeof item.IsSelected === "function") {
+                try { return !!item.IsSelected(); } catch (ignore) {}
+            }
+        }
+        return true;
+    }
+    function listCards() {
+        var doc = documentRoot(), out = [];
+        if (!valid(doc)) { return out; }
+        var queue = [doc], head = 0;
+        while (head < queue.length && head < 8000) {
+            var panel = queue[head++];
+            if (!valid(panel)) { continue; }
+            var type = "";
+            try { type = panel.paneltype || ""; } catch (ignore) {}
+            if (type === "CitadelProfileCard") { out.push(panel); continue; }
+            var count = Math.min(childCount(panel), 64);
+            for (var i = 0; i < count && queue.length < 8000; i++) {
+                var child = childAt(panel, i);
+                if (valid(child)) { queue.push(child); }
+            }
+        }
+        return out;
+    }
+    function cardAccount(card) {
+        if (!valid(card)) { return ""; }
+        var label = null;
+        try { label = card.FindChildTraverse("SeasonalStatsAccount"); } catch (ignore) {}
+        var id = account(cleanText(label));
+        if (id) { return id; }
+        var user = null;
+        try { user = card.FindChildTraverse("UserName"); } catch (ignore) {}
+        id = panelAccount(user);
+        if (id) { return id; }
+        // Visible account label fallback when "show account IDs" is enabled in the game options.
+        var box = null;
+        try { box = card.FindChildTraverse("AccountID"); } catch (ignore) {}
+        if (valid(box)) {
+            var textValue = cleanText(findByClass(box, "AccountID")) || cleanText(box);
+            var match = /(^|\D)(\d{5,10})(?!\d)/.exec(textValue);
+            if (match && account(match[2])) { return match[2]; }
+        }
+        return "";
+    }
+    function snapshotCards() {
+        var cards = listCards(), out = [];
+        for (var i = 0; i < cards.length; i++) { out.push({ card: cards[i], id: cardAccount(cards[i]) }); }
+        return out;
+    }
+    function freshCardAccount(before) {
+        var cards = listCards(), first = "", count = 0;
+        for (var i = 0; i < cards.length; i++) {
+            var card = cards[i], prevId = null;
+            for (var j = 0; j < before.length; j++) {
+                if (before[j].card === card) { prevId = before[j].id; break; }
+            }
+            var id = cardAccount(card);
+            if (!id || prevId === id) { continue; }
+            // New card, or a reused card whose displayed player changed.
+            if (!first) { first = id; } else if (first !== id) { return ""; }
+            count++;
+        }
+        return count >= 1 ? first : "";
+    }
+    function dismissMenus() {
+        try {
+            if (typeof DismissAllContextMenus === "function") { DismissAllContextMenus(); }
+            else { $.DispatchEvent("DismissAllContextMenus"); }
+        } catch (ignore) {}
+        try {
+            if (typeof DropInputFocus === "function") { DropInputFocus(); }
+            else { $.DispatchEvent("DropInputFocus"); }
+        } catch (ignore) {}
+    }
+    function finalizeProbed(info) {
+        var ids = [[], []], seen = {};
+        for (var t = 0; t < 2; t++) {
+            for (var i = 0; i < info.teams[t].rows.length; i++) {
+                var accountValue = probeAccounts[info.teams[t].rows[i].key];
+                if (!accountValue || seen[accountValue]) { continue; }
+                seen[accountValue] = true;
+                ids[t].push(accountValue);
+            }
+        }
+        if (ids[0].length !== 6 || ids[1].length !== 6) { return false; }
+        probedRoster = {
+            signature: ids[0].join(",") + "|" + ids[1].join(",") + "|probe",
+            roster: { team1: ids[0], team2: ids[1] }
+        };
+        return true;
+    }
+    function abortProbe() {
+        if (probe) {
+            if (probe.current && probe.current.item) {
+                var currentKey = probe.current.item.key;
+                if (probeTries[currentKey]) { probeTries[currentKey]--; }
+            }
+            probeToken++; probe = null; dismissMenus();
+        }
+        nextProbeAt = Date.now() + 1000;
+    }
+    function probeNextRow(token) {
+        if (!probe || probe.token !== token) { return; }
+        if (!menuOpen() || !playersTabSelected()) { abortProbe(); return; }
+        var active = probe;
+        while (active.cursor < active.queue.length && probeAccounts[active.queue[active.cursor].key]) { active.cursor++; }
+        if (active.cursor >= active.queue.length) {
+            probe = null;
+            if (finalizeProbed(active.info)) { nextProbeAt = 0; return; }
+            var hasRetries = false;
+            for (var t = 0; t < active.info.teams.length; t++) {
+                for (var i = 0; i < active.info.teams[t].rows.length; i++) {
+                    var key = active.info.teams[t].rows[i].key;
+                    if (!probeAccounts[key] && (probeTries[key] || 0) < 2) { hasRetries = true; }
+                }
+            }
+            if (hasRetries) {
+                nextProbeAt = Date.now() + 300;
+            } else {
+                // Give failed rows another chance later; already probed accounts are kept.
+                for (var tried in probeTries) {
+                    if (Object.prototype.hasOwnProperty.call(probeTries, tried)) { delete probeTries[tried]; }
+                }
+                nextProbeAt = Date.now() + 5000;
+            }
+            return;
+        }
+        var item = active.queue[active.cursor];
+        probeTries[item.key] = (probeTries[item.key] || 0) + 1;
+        active.current = { item: item, before: snapshotCards() };
+        try {
+            $.DispatchEvent("Activated", item.main, "mouse");
+        } catch (ignore) {
+            active.current = null; active.cursor++;
+            $.Schedule(0.05, function () { probeNextRow(token); });
+            return;
+        }
+        $.Schedule(PROBE_DELAYS[0], function () { checkProbe(token, 0); });
+    }
+    function checkProbe(token, step) {
+        if (!probe || probe.token !== token) { return; }
+        if (!menuOpen() || !playersTabSelected()) { abortProbe(); return; }
+        var active = probe, current = active.current;
+        if (!current) { return; }
+        var found = freshCardAccount(current.before);
+        if (found) {
+            probeAccounts[current.item.key] = found;
+            active.current = null; active.cursor++;
+            dismissMenus();
+            $.Schedule(0.08, function () { if (probe && probe.token === token) { probeNextRow(token); } });
+            return;
+        }
+        step++;
+        if (step < PROBE_DELAYS.length) {
+            var delay = PROBE_DELAYS[step] - PROBE_DELAYS[step - 1];
+            $.Schedule(delay, function () { checkProbe(token, step); });
+            return;
+        }
+        // Timed out on this row; dismiss and move on. It is retried in a later round.
+        active.current = null; active.cursor++;
+        dismissMenus();
+        $.Schedule(0.08, function () { if (probe && probe.token === token) { probeNextRow(token); } });
+    }
+    function startProbing(info) {
+        var token = ++probeToken, queue = [];
+        for (var t = 0; t < info.teams.length; t++) {
+            for (var i = 0; i < info.teams[t].rows.length; i++) {
+                var item = info.teams[t].rows[i];
+                if (!probeAccounts[item.key] && (probeTries[item.key] || 0) < 2) { queue.push(item); }
+            }
+        }
+        probe = { token: token, info: info, queue: queue, cursor: 0, current: null };
+        probeNextRow(token);
     }
     function resolveBridge() {
         if (valid(bridge)) { return bridge; }
@@ -250,16 +475,17 @@
     }
     function currentView() {
         if (!result || !roster) { return null; }
-        var swap = roster.localTeam === "team2";
-        var friendly = teamStats(swap ? roster.team2 : roster.team1);
-        var enemy = teamStats(swap ? roster.team1 : roster.team2);
-        if (!friendly || !enemy) { return null; }
-        var known = roster.localTeam === "team1" || roster.localTeam === "team2";
-        return {
-            friendly: friendly, enemy: enemy,
-            friendlyLabel: known ? "ВАША КОМАНДА" : "КОМАНДА 1",
-            enemyLabel: known ? "СОПЕРНИК" : "КОМАНДА 2"
-        };
+        var team1 = teamStats(roster.team1), team2 = teamStats(roster.team2);
+        return team1 && team2 ? { team1: team1, team2: team2 } : null;
+    }
+    function viewTeamNames() {
+        var names = ["КОМАНДА 1", "КОМАНДА 2"], info = null;
+        try { info = teamInfo(); } catch (ignore) { info = null; }
+        if (info && info.teams.length === 2) {
+            if (info.teams[0].name) { names[0] = info.teams[0].name; }
+            if (info.teams[1].name) { names[1] = info.teams[1].name; }
+        }
+        return names;
     }
     function setImage(id, url, slot) {
         if (shownImages[slot] === url) { return; }
@@ -272,18 +498,19 @@
         var view = currentView();
         var show = !!view;
         if (view) {
-            var key = view.friendlyLabel + "|" + view.friendly.name + "|" + view.friendly.average + "|" +
-                view.enemyLabel + "|" + view.enemy.name + "|" + view.enemy.average;
+            var names = viewTeamNames();
+            var key = names[0] + "|" + view.team1.name + "|" + view.team1.average + "|" +
+                names[1] + "|" + view.team2.name + "|" + view.team2.average;
             if (key !== lastRenderKey) {
                 lastRenderKey = key;
-                text("SeasonalStatsTeamRankFriendlyLabel", view.friendlyLabel);
-                text("SeasonalStatsTeamRankEnemyLabel", view.enemyLabel);
-                text("SeasonalStatsTeamRankFriendlyName", view.friendly.name);
-                text("SeasonalStatsTeamRankFriendlyPoints", view.friendly.points);
-                text("SeasonalStatsTeamRankEnemyName", view.enemy.name);
-                text("SeasonalStatsTeamRankEnemyPoints", view.enemy.points);
-                setImage("SeasonalStatsTeamRankFriendlyImage", view.friendly.image, "friendly");
-                setImage("SeasonalStatsTeamRankEnemyImage", view.enemy.image, "enemy");
+                text("SeasonalStatsTeamRankTeam1Label", names[0]);
+                text("SeasonalStatsTeamRankTeam2Label", names[1]);
+                text("SeasonalStatsTeamRankTeam1Name", view.team1.name);
+                text("SeasonalStatsTeamRankTeam1Points", view.team1.points);
+                text("SeasonalStatsTeamRankTeam2Name", view.team2.name);
+                text("SeasonalStatsTeamRankTeam2Points", view.team2.points);
+                setImage("SeasonalStatsTeamRankTeam1Image", view.team1.image, "team1");
+                setImage("SeasonalStatsTeamRankTeam2Image", view.team2.image, "team2");
             }
         } else if (lastRenderKey !== "hidden") {
             lastRenderKey = "hidden";
@@ -308,19 +535,43 @@
             try { shared = parseSharedRoster(doc.GetAttributeString(ROSTER_ATTRIBUTE, "")); } catch (ignore) { shared = null; }
         }
         if (shared) { return shared; }
-        // Fallback: the pregame summary may still be mounted while the Escape layout is already loaded.
+        // Fallback 2: the pregame summary may still be mounted while the Escape layout is already loaded.
         var hud = hudRoot();
-        if (!valid(hud)) { return null; }
-        if (!valid(summary) && Date.now() >= nextSummaryLook) {
-            try { summary = hud.FindChildTraverse ? hud.FindChildTraverse("RankedPlayerSummary") : null; } catch (ignore) { summary = null; }
-            nextSummaryLook = Date.now() + (roster ? 2000 : 250);
+        if (valid(hud)) {
+            if (!valid(summary) && Date.now() >= nextSummaryLook) {
+                try { summary = hud.FindChildTraverse ? hud.FindChildTraverse("RankedPlayerSummary") : null; } catch (ignore) { summary = null; }
+                nextSummaryLook = Date.now() + (roster ? 2000 : 250);
+            }
+            var direct = valid(summary) ? readSummaryRoster(summary) : null;
+            if (direct) { return direct; }
         }
-        return valid(summary) ? readSummaryRoster(summary) : null;
+        // Fallback 3: roster learned by probing the Escape menu player rows.
+        return probedRoster;
     }
     function poll() {
+        var open = menuOpen(), selected = open && playersTabSelected();
         var next = readRoster();
         if (next && next.signature !== signature) { applyRoster(next); }
-        if (signature && !pending && Date.now() >= retryAt && menuOpen()) {
+        if (probe && (!open || !selected)) { abortProbe(); }
+        if (!next && open && selected && Date.now() >= nextProbeAt) {
+            if (probedRoster) {
+                next = probedRoster;
+                if (next.signature !== signature) { applyRoster(next); }
+            } else if (!probe) {
+                var info = teamInfo();
+                if (info && info.valid) {
+                    if (finalizeProbed(info)) {
+                        next = probedRoster;
+                        if (next.signature !== signature) { applyRoster(next); }
+                    } else {
+                        startProbing(info);
+                    }
+                } else {
+                    nextProbeAt = Date.now() + 500;
+                }
+            }
+        }
+        if (signature && !pending && Date.now() >= retryAt && open) {
             var cached = cache[signature];
             if (cached && cached.expires > Date.now()) {
                 if (result !== cached.result) { result = cached.result; lastRenderKey = ""; }
