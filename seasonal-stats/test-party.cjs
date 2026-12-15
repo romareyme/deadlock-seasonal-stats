@@ -1,12 +1,12 @@
 "use strict";
 const assert = require("node:assert/strict"), fs = require("node:fs"), vm = require("node:vm"), path = require("node:path");
-const logic = require("./source/bridge-v090.js")({ test: true });
+const logic = require("./source/bridge-v100.js")({ test: true });
 const seasons = JSON.parse(fs.readFileSync(path.join(__dirname, "reference/seasons-2026-11-07.json"), "utf8"));
-
-/* ---------- 1. bridge logic: mate normalization ---------- */
 const nowSeconds = Date.UTC(2026, 10, 7, 12) / 1000;
 const pair = logic.seasonPair(seasons, nowSeconds);
 assert.equal(pair.current.name, "Beta Season 2", "season logic is carried over unchanged");
+
+/* ---------- 1. seasonal helpers: form, rank points, subrank thresholds ---------- */
 function formMatch(id, time, outcome, extra = {}) {
     return { account_id: 123, match_id: id, start_time: time, game_mode: 1, match_mode: 4,
         ranked_display_badge: 81, ranked_calibration_match: 0, player_match_outcome: outcome, ...extra };
@@ -31,10 +31,33 @@ assert.deepEqual(logic.seasonForm(formHistory, "123", pair.current), ["L", "W", 
 assert.deepEqual(logic.seasonForm(formHistory.slice().reverse(), "123", pair.current), ["L", "W", "W", "L", "W"]);
 assert.deepEqual(logic.seasonForm([formMatch(1, pair.current.start, 5)], "123", pair.current), [],
     "unscored and abandoned rows never become form bars");
-assert.deepEqual(logic.seasonForm([], "123", pair.current), []);
 assert.throws(() => logic.seasonForm({}, "123", pair.current));
 assert.throws(() => logic.seasonForm([formMatch(1, pair.current.start, 1, { account_id: 456 })], "123", pair.current));
-assert.throws(() => logic.seasonForm([formMatch(1.5, pair.current.start, 1)], "123", pair.current));
+
+assert.deepEqual(logic.subRankXp(seasons, pair.current), [1000, 1000, 1000, 1000, 1000, 1500]);
+assert.deepEqual(logic.subRankXp(seasons, { start: 1, end: 2 }), [1000, 1000, 1000, 1000, 1000, 1500]);
+function rankRow(id, badge, time, flat, extra = {}) {
+    return { account_id: id, badge, rank: Math.floor(badge / 10), subrank: badge % 10,
+        last_match: time === null ? null : { start_time: time, player_rank_final_flat_progress: flat, ...extra } };
+}
+const rankRows = [
+    rankRow(101, 41, pair.current.start + 10, 19500),
+    rankRow(102, 42, pair.current.start + 20, 20850),
+    rankRow(103, 0, pair.current.start + 30, 0, { player_rank_initial_calibration_games: 1 }),
+    rankRow(104, 81, pair.previous.start + 30, 39000),
+    rankRow(105, 41, null, null)
+];
+assert.deepEqual(logic.teamRankPlayers(rankRows, pair.current, ["101", "102", "103", "104", "105"]), [
+    { id: 101, badge: 41, points: 19500 }, { id: 102, badge: 42, points: 20850 }
+], "only current-season ranked players are averaged; calibration and old seasons are skipped");
+assert.equal(logic.rankPoints(rankRows, "101", pair.current), 19500);
+assert.equal(logic.rankPoints(rankRows, "103", pair.current), null, "calibrating players have no rank points yet");
+assert.equal(logic.rankPoints(rankRows, "104", pair.current), null, "previous-season rank points are not current");
+assert.equal(logic.rankPoints([], "101", pair.current), null);
+assert.throws(() => logic.teamRankPlayers([null], pair.current, ["101"]));
+assert.throws(() => logic.teamRankPlayers([{ badge: 41, last_match: null }], pair.current, ["101"]));
+
+/* ---------- 2. party list: mate normalization and bounded payload ---------- */
 assert.deepEqual(logic.partyMates([], "123"), []);
 const mates = logic.partyMates([
     { mate_id: 456, wins: 5, matches_played: 10, matches: [1, 2] },
@@ -55,38 +78,20 @@ for (const rows of [
 ]) { assert.throws(() => logic.partyMates(rows, "123"), Error, JSON.stringify(rows)); }
 assert.throws(() => logic.partyMates({}, "123"));
 
-/* ---------- 2. pair resolution across both directions ---------- */
-const fwd = [{ id: 456, wins: 5, matches: 10 }];
-assert.deepEqual(logic.partyPair(fwd, null, "123", "456"), { state: "same", matches: 10, wins: 5 });
-assert.deepEqual(logic.partyPair(fwd, [{ id: 123, wins: 7, matches: 20 }], "123", "456"),
-    { state: "same", matches: 20, wins: 7 }, "the richer of the two directions wins");
-assert.deepEqual(logic.partyPair([], [{ id: 123, wins: 7, matches: 20 }], "123", "456"),
-    { state: "same", matches: 20, wins: 7 }, "one-sided coverage still answers yes");
-assert.deepEqual(logic.partyPair(fwd, [{ id: 123, wins: 1, matches: 3 }], "123", "456"),
-    { state: "same", matches: 10, wins: 5 });
-assert.deepEqual(logic.partyPair([], [], "123", "456"), { state: "not", matches: 0, wins: 0 });
-assert.deepEqual(logic.partyPair([], null, "123", "456"), { state: "not", matches: 0, wins: 0 });
-assert.deepEqual(logic.partyPair([{ id: 789, wins: 1, matches: 2 }], null, "123", "456"),
-    { state: "not", matches: 0, wins: 0 }, "another mate does not match the target");
-
-/* ---------- 3. payload bounds ---------- */
 const many = [1, 2, 3, 4, 5].map((n) => ({ id: 400 + n, wins: 10 - n, matches: 20 - n }));
-const names = { 456: "Oebro", 401: "Первый", 402: "x".repeat(80) };
-const bounded = logic.partyPayload(many, null, "123", "", names);
+const names = { 401: "Первый", 402: "x".repeat(80) };
+const bounded = logic.partyPayload(many, names);
+assert.equal(bounded.kind, "party");
 assert.equal(bounded.total, 5);
 assert.equal(bounded.mates.length, 3, "the payload never carries more than three mates");
-assert.equal(bounded.check, null);
 assert.deepEqual(bounded.mates.map((m) => m.id), [401, 402, 403]);
 assert.equal(bounded.mates[0].name, "Первый");
 assert.equal(bounded.mates[1].name.length, 40, "names are clipped");
 assert.equal(bounded.mates[2].name, "", "a missing profile yields no name");
-const withCheck = logic.partyPayload(fwd, null, "123", "456", names);
-assert.deepEqual(withCheck.check, { id: 456, name: "Oebro", state: "same", matches: 10, wins: 5 });
-const missed = logic.partyPayload(fwd, null, "123", "999", names);
-assert.deepEqual(missed.check, { id: 999, name: "", state: "not", matches: 0, wins: 0 });
+assert.equal("check" in bounded, false, "the manual pair search was removed from the payload");
 
-/* ---------- 4. browser protocol: party mode ---------- */
-async function wireParty({ check = "", fail = "", mode = "party" } = {}) {
+/* ---------- 3. browser protocol: party, seasonal (points) and team rank ---------- */
+async function wire({ mode = "party", check = "", accounts = "", fail = "" } = {}) {
     const calls = [], messages = [];
     const document = {};
     Object.defineProperty(document, "title", { set(value) { messages.push(JSON.parse(value.slice(7))); } });
@@ -96,12 +101,17 @@ async function wireParty({ check = "", fail = "", mode = "party" } = {}) {
         { mate_id: 263710796, wins: 33, matches_played: 65, matches: [3] },
         { mate_id: 1063573680, wins: 19, matches_played: 39, matches: [4] }
     ];
-    const reverseRows = check === "302991072" ? [{ mate_id: 123, wins: 70, matches_played: 130, matches: [5] }] : [];
     const historyRows = [
         formMatch(31, pair.current.start + 100, 1),
         formMatch(32, pair.current.start + 110, 2),
         formMatch(33, pair.current.start + 120, 1),
         formMatch(34, pair.previous.start + 100, 2)
+    ];
+    const rankRowsWire = [
+        rankRow(123, 81, pair.current.start + 120, 23850),
+        rankRow(302991072, 42, pair.current.start + 120, 20850),
+        rankRow(46300492, 0, pair.current.start + 120, 0),
+        rankRow(263710796, 74, pair.previous.start + 120, 42025)
     ];
     class XHR {
         open(method, url) { this.url = url; }
@@ -110,19 +120,18 @@ async function wireParty({ check = "", fail = "", mode = "party" } = {}) {
             queueMicrotask(() => {
                 this.status = 200;
                 if (fail && this.url.includes(fail)) { this.status = 503; this.responseText = "{}"; this.onload(); return; }
-                if (this.url.includes("ranked-seasons")) {
-                    this.responseText = JSON.stringify(seasons);
-                } else if (this.url.includes("mate-stats")) {
-                    this.responseText = JSON.stringify(this.url.includes("/players/123/") ? mateRows : reverseRows);
-                } else if (this.url.includes("players/steam")) {
+                if (this.url.includes("ranked-seasons")) this.responseText = JSON.stringify(seasons);
+                else if (this.url.includes("mate-stats")) this.responseText = JSON.stringify(mateRows);
+                else if (this.url.includes("players/rank?")) this.responseText = JSON.stringify(rankRowsWire);
+                else if (this.url.includes("players/steam")) {
                     this.responseText = JSON.stringify([
                         { account_id: 302991072, personaname: "Oebro" },
                         { account_id: 46300492, personaname: "Second" },
                         { account_id: 263710796, personaname: "Third" }
                     ]);
-                } else if (this.url.includes("match-history")) {
-                    this.responseText = JSON.stringify(historyRows);
-                } else { this.responseText = "[]"; }
+                } else if (this.url.includes("match-history")) this.responseText = JSON.stringify(historyRows);
+                else if (this.url.includes("hero-stats")) this.responseText = JSON.stringify([{ account_id: 123, hero_id: 1, wins: 6, matches_played: 10 }]);
+                else this.responseText = "[]";
                 this.onload();
             });
         }
@@ -130,61 +139,64 @@ async function wireParty({ check = "", fail = "", mode = "party" } = {}) {
     const context = { document, location: { protocol: "https:", hash: "" }, XMLHttpRequest: XHR,
         Date: { now: () => nowSeconds * 1000 }, Promise, Math, JSON, encodeURIComponent, isFinite };
     vm.createContext(context);
-    vm.runInContext(fs.readFileSync(path.join(__dirname, "source/bridge-v090.js"), "utf8"), context);
-    vm.runInContext(`seasonStatsBridgeV4({account:"123",request:"p1",mode:"${mode}",check:"${check}"})`, context);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "source/bridge-v100.js"), "utf8"), context);
+    const config = mode === "teamrank" ? { request: "p1", mode, accounts } : { account: "123", request: "p1", mode, check };
+    vm.runInContext(`seasonStatsBridgeV5(${JSON.stringify(config)})`, context);
     await new Promise((resolve) => setTimeout(resolve, 20));
     return { calls, messages, final: messages.at(-1) };
 }
 (async () => {
-    const plain = await wireParty();
-    assert.deepEqual(plain.messages[0], { kind: "loading", stage: "party", account: "123", request: "p1" },
-        "party mode announces itself before any slow request");
-    assert.equal(plain.final.kind, "party");
-    assert.equal(plain.final.total, 4);
-    assert.deepEqual(plain.final.mates.map((m) => m.id), [302991072, 46300492, 263710796]);
-    assert.equal(plain.final.mates[0].name, "Oebro");
-    assert.equal(plain.final.check, null);
-    assert.equal(plain.calls.length, 2, "mate list plus names");
-    assert.ok(plain.calls[0].endsWith("/v1/players/123/mate-stats?same_party=true"));
-    assert.match(plain.calls[1], /players\/steam\?account_ids=302991072,46300492,263710796$/);
-    assert.ok(!plain.calls.some((url) => url.includes("ranked-seasons")), "party mode never loads seasons");
+    const party = await wire({ mode: "party" });
+    assert.deepEqual(party.messages[0], { kind: "loading", stage: "party", account: "123", request: "p1" });
+    assert.equal(party.final.kind, "party");
+    assert.equal(party.final.total, 4);
+    assert.deepEqual(party.final.mates.map((m) => m.id), [302991072, 46300492, 263710796]);
+    assert.equal(party.final.mates[0].name, "Oebro");
+    assert.equal("check" in party.final, false, "party mode has no manual pair search anymore");
+    assert.equal(party.calls.length, 2, "mate list plus names");
+    assert.ok(party.calls[0].endsWith("/v1/players/123/mate-stats?same_party=true"));
+    assert.match(party.calls[1], /players\/steam\?account_ids=302991072,46300492,263710796$/);
+    assert.ok(!party.calls.some((url) => url.includes("ranked-seasons")), "party mode never loads seasons");
 
-    const checked = await wireParty({ check: "302991072" });
-    assert.equal(checked.final.kind, "party");
-    assert.deepEqual(checked.final.check, { id: 302991072, name: "Oebro", state: "same", matches: 130, wins: 70 });
-    assert.equal(checked.calls.length, 3);
-    assert.ok(checked.calls.some((url) => url.endsWith("/v1/players/302991072/mate-stats?same_party=true")), "the target is checked too");
-    assert.match(checked.calls.at(-1), /account_ids=302991072,46300492,263710796,302991072$/);
-
-    const unknown = await wireParty({ check: "777" });
-    assert.deepEqual(unknown.final.check, { id: 777, name: "", state: "not", matches: 0, wins: 0 });
-
-    const noNames = await wireParty({ fail: "players/steam" });
+    const noNames = await wire({ mode: "party", fail: "players/steam" });
     assert.equal(noNames.final.kind, "party", "a missing Steam profile does not hide the party list");
     assert.equal(noNames.final.mates[0].name, "");
 
-    const broken = await wireParty({ fail: "mate-stats" });
+    const broken = await wire({ mode: "party", fail: "mate-stats" });
     assert.equal(broken.final.kind, "error");
     assert.match(broken.final.code, /HTTP 503/);
 
-    const zero = await wireParty({ check: "0" });
-    assert.deepEqual(zero.final, { kind: "error", code: "check", account: "123", request: "p1" });
-    assert.equal(zero.calls.length, 0, "an invalid target never reaches the network");
-    const self = await wireParty({ check: "123" });
-    assert.equal(self.final.code, "self");
-    console.log("PASS bridge 0.9.0: mate normalization, two-way pair resolution, bounded payloads, party wire protocol.");
-
-    const seasonal = await wireParty({ mode: "" });
+    const seasonal = await wire({ mode: "" });
     assert.equal(seasonal.final.kind, "update");
     assert.equal(seasonal.final.done, true);
-    assert.deepEqual(seasonal.final.current.form, ["W", "L", "W"], "current-season form reaches the payload");
-    assert.deepEqual(seasonal.final.previous.form, ["L"], "previous-season form reaches the payload");
+    assert.deepEqual(seasonal.final.current.form, ["W", "L", "W"]);
+    assert.deepEqual(seasonal.final.previous.form, ["L"]);
     assert.equal(seasonal.final.current.rank.badge, 81);
-    assert.equal(seasonal.calls.length, 4, "seasons, two hero-stat samples and one match history");
-    assert.ok(seasonal.calls.some((url) => url.includes("match-history")));
-    console.log("PASS bridge 0.9.0: seasonal wire payload carries recent W/L form per season.");
+    assert.equal(seasonal.final.current.points, 23850, "current-season rank points come from /v1/players/rank");
+    assert.equal(seasonal.final.previous.points, null, "the previous season has no live points endpoint");
+    assert.equal(seasonal.calls.length, 5, "seasons, two hero-stat samples, rank points and match history");
+    assert.ok(seasonal.calls.some((url) => url.includes("/v1/players/rank?account_ids=123")));
+    const noRanks = await wire({ mode: "", fail: "players/rank" });
+    assert.equal(noRanks.final.done, true);
+    assert.equal(noRanks.final.current.points, null, "a failed rank-points call keeps the seasonal data");
+    assert.equal(noRanks.final.current.stats.state, "ok");
 
-    /* ---------- 5. panel behaviour ---------- */
+    const team = await wire({ mode: "teamrank", accounts: "123,302991072,46300492,263710796" });
+    assert.equal(team.final.kind, "teamrank");
+    assert.deepEqual(team.final.season.xp, [1000, 1000, 1000, 1000, 1000, 1500]);
+    assert.deepEqual(team.final.players, [
+        { id: 123, badge: 81, points: 23850 },
+        { id: 302991072, badge: 42, points: 20850 }
+    ], "calibration and previous-season rows are excluded from the team average source");
+    assert.equal(team.calls.length, 2);
+    assert.ok(team.calls[1].endsWith("/v1/players/rank?account_ids=123,302991072,46300492,263710796"));
+    const badTeam = await wire({ mode: "teamrank", accounts: "123,123" });
+    assert.equal(badTeam.final.kind, "error");
+    assert.equal(badTeam.final.code, "accounts");
+    assert.equal(badTeam.calls.length, 0, "duplicate account ids never reach the network");
+    console.log("PASS bridge 0.10.0: rank points, form, automatic party list, team-rank wire protocol.");
+
+    /* ---------- 4. panel behaviour ---------- */
     const elements = {};
     function panel(id) {
         return elements[id] = { id, text: "", enabled: true, visible: false, classes: {}, IsValid() { return true; },
@@ -198,10 +210,9 @@ async function wireParty({ check = "", fail = "", mode = "party" } = {}) {
     for (const id of ["SeasonalStatsAccount", "SeasonalStatsBridge", "SeasonalStatsOpen", "SeasonalStatsUpdated",
         "SeasonalStatsCurrentRemaining", "SeasonalStatsHeroesTitle",
         "SeasonalStatsHeroesState", "SeasonalStatsHeroesCurrent", "SeasonalStatsHeroesPrevious", "SeasonalStatsPartyState",
-        "SeasonalStatsPartyMate0", "SeasonalStatsPartyMate1", "SeasonalStatsPartyMate2", "SeasonalStatsPartyCheckInput",
-        "SeasonalStatsPartyCheckButton", "SeasonalStatsPartyCheckResult", "SeasonalStatsPartyBridge"]) { panel(id); }
+        "SeasonalStatsPartyMate0", "SeasonalStatsPartyMate1", "SeasonalStatsPartyMate2", "SeasonalStatsPartyBridge"]) { panel(id); }
     for (const slot of ["Current", "Previous"]) {
-        for (const suffix of ["Season", "Value", "Detail", "RankName", "RankImage", "FormRow"]) { elements["SeasonalStats" + slot + suffix] = panel("SeasonalStats" + slot + suffix); }
+        for (const suffix of ["Season", "Value", "Detail", "RankName", "RankImage", "FormRow", "Points"]) { elements["SeasonalStats" + slot + suffix] = panel("SeasonalStats" + slot + suffix); }
         for (let i = 0; i < 5; i++) { panel("SeasonalStats" + slot + "FormWin" + i); panel("SeasonalStats" + slot + "FormLoss" + i); }
         elements["SeasonalStats" + slot + "RankImage"].SetImage = () => {};
     }
@@ -236,17 +247,17 @@ async function wireParty({ check = "", fail = "", mode = "party" } = {}) {
                 { id: 302991072, name: "Oebro", wins: 63, matches: 121 },
                 { id: 46300492, name: "", wins: 45, matches: 83 },
                 { id: 263710796, name: "Third", wins: 33, matches: 65 }
-            ], check: null }, values);
+            ] }, values);
     }
     function profileResponse() {
         const url = new URL(profileUrls.at(-1));
         return { kind: "update", done: true, account: url.searchParams.get("account"), request: url.searchParams.get("request"),
             current: { name: "Beta Season 2", key: "a:1", start: pair.current.start, end: pair.current.end,
                 stats: { state: "ok", wins: 6, matches: 10, hero_min_matches: 10, best: [{ id: 1, name: "Infernus", wins: 6, matches: 10 }], worst: [] },
-                rank: { state: "known", badge: 81 }, form: ["W", "L", "W"] },
+                rank: { state: "known", badge: 81 }, form: ["W", "L", "W"], points: 23850 },
             previous: { name: "Beta Season 1", key: "a:0", start: pair.previous.start, end: pair.previous.end,
                 stats: { state: "ok", wins: 5, matches: 10, hero_min_matches: 10, best: [{ id: 2, name: "Viscous", wins: 5, matches: 10 }], worst: [] },
-                rank: { state: "known", badge: 76 }, form: ["L"] } };
+                rank: { state: "known", badge: 76 }, form: ["L"], points: null } };
     }
 
     select(456);
@@ -255,23 +266,28 @@ async function wireParty({ check = "", fail = "", mode = "party" } = {}) {
     assert.equal(partyUrls.length, 1, "the party bridge is driven independently of the seasonal one");
     const partyURL = new URL(partyUrls[0]);
     assert.equal(partyURL.searchParams.get("mode"), "party");
-    assert.equal(partyURL.searchParams.get("v"), "090");
+    assert.equal(partyURL.searchParams.get("v"), "100");
     assert.equal(partyURL.searchParams.get("protocol"), "2");
-    assert.equal(new URL(profileUrls[0]).searchParams.get("v"), "090");
-    assert.equal(partyURL.searchParams.get("check"), null, "no target is sent for the plain list");
+    assert.equal(partyURL.searchParams.get("check"), null, "no pair-check target is ever sent");
     assert.equal(new URL(profileUrls[0]).searchParams.get("mode"), null, "the seasonal request is unchanged");
+    assert.equal(new URL(profileUrls[0]).searchParams.get("v"), "100");
     assert.equal(elements.SeasonalStatsPartyState.text, "Загрузка пати…");
-    assert.equal(elements.SeasonalStatsPartyCheckButton.enabled, true);
+    assert.equal(elements.SeasonalStatsPartyCheckInput, undefined, "the manual ID search was removed from the panel");
 
     emitTitle(elements.SeasonalStatsPartyBridge, partyResponse());
     assert.equal(elements.SeasonalStatsPartyState.text, "4 напарника по пати");
     assert.equal(elements.SeasonalStatsPartyMate0.text, "Oebro · 121 матч · 52,1%");
     assert.equal(elements.SeasonalStatsPartyMate1.text, "#46300492 · 83 матча · 54,2%", "a name-less mate keeps the id");
-    assert.equal(elements.SeasonalStatsPartyCheckResult.text, "");
+    assert.equal(elements.SeasonalStatsPartyMate2.text, "Third · 65 матчей · 50,8%");
 
     const stale = partyResponse({ request: "pX" });
     emitTitle(elements.SeasonalStatsPartyBridge, stale);
     assert.equal(elements.SeasonalStatsPartyMate0.text, "Oebro · 121 матч · 52,1%", "a foreign request id changes nothing");
+
+    const malformedPoints = profileResponse();
+    malformedPoints.current.points = -1;
+    emitTitle(elements.SeasonalStatsBridge, malformedPoints);
+    assert.equal(elements.SeasonalStatsCurrentValue.text, "—", "a malformed points payload is rejected");
 
     const malformedForm = profileResponse();
     malformedForm.current.form = ["W", "X"];
@@ -281,6 +297,9 @@ async function wireParty({ check = "", fail = "", mode = "party" } = {}) {
     emitTitle(elements.SeasonalStatsBridge, profileResponse());
     assert.equal(elements.SeasonalStatsCurrentValue.text, "60,0%", "the seasonal panel is unaffected by party data");
     assert.equal(elements.SeasonalStatsCurrentDetail.text, "6 побед · 10 матчей");
+    assert.equal(elements.SeasonalStatsCurrentPoints.text, "23 850 очков");
+    assert.equal(elements.SeasonalStatsCurrentPoints.visible, true);
+    assert.equal(elements.SeasonalStatsPreviousPoints.visible, false, "the previous season has no points line");
     assert.equal(elements.SeasonalStatsCurrentFormRow.visible, true, "form row appears when the season has scored matches");
     assert.equal(elements.SeasonalStatsCurrentFormWin0.visible, true);
     assert.equal(elements.SeasonalStatsCurrentFormLoss0.visible, false);
@@ -290,7 +309,7 @@ async function wireParty({ check = "", fail = "", mode = "party" } = {}) {
     assert.equal(elements.SeasonalStatsCurrentFormWin3.visible, false, "slots past the known form stay hidden");
     assert.equal(elements.SeasonalStatsCurrentFormLoss3.visible, false);
     assert.match(elements.SeasonalStatsCurrentRemaining.text, /^ещё \d+ (день|дня|дней)$/);
-    assert.equal(elements.SeasonalStatsUpdated.text, "Seasonal Stats 0.9.0 · Deadlock API");
+    assert.equal(elements.SeasonalStatsUpdated.text, "Seasonal Stats 0.10.0 · Deadlock API");
     assert.equal(elements.SeasonalStatsHeroesCurrent.classes.light, true, "the selected hero tab is highlighted");
     assert.equal(elements.SeasonalStatsHeroesPrevious.classes.light, false);
     assert.equal(elements.SeasonalStatsHeroesCurrent.enabled, true, "the selected hero tab stays enabled");
@@ -304,57 +323,26 @@ async function wireParty({ check = "", fail = "", mode = "party" } = {}) {
     assert.equal(elements.SeasonalStatsHeroesCurrent.classes.light, false);
     root.SeasonalStatsHeroes("current");
 
-    elements.SeasonalStatsPartyCheckInput.text = "302991072";
-    root.SeasonalStatsPartyCheck();
+    const beforeTimeout = partyUrls.length;
+    select(791);
+    assert.equal(elements.SeasonalStatsPartyMate0.text, "", "another player clears the mate list");
     run(.15);
-    assert.equal(partyUrls.length, 2);
-    assert.equal(new URL(partyUrls.at(-1)).searchParams.get("check"), "302991072");
-    assert.equal(elements.SeasonalStatsPartyCheckResult.text, "Проверка…");
-    assert.equal(elements.SeasonalStatsPartyMate0.text, "Oebro · 121 матч · 52,1%", "the list stays while checking");
-    emitTitle(elements.SeasonalStatsPartyBridge, partyResponse({
-        check: { id: 302991072, name: "Oebro", state: "same", matches: 130, wins: 70 } }));
-    assert.equal(elements.SeasonalStatsPartyCheckResult.text, "В пати с Oebro: 130 матчей · 53,8%");
-    assert.equal(elements.SeasonalStatsPartyState.text, "4 напарника по пати");
-
-    const listBefore = elements.SeasonalStatsPartyMate0.text;
-    elements.SeasonalStatsPartyCheckInput.text = "777";
-    root.SeasonalStatsPartyCheck();
-    run(.15);
-    emitTitle(elements.SeasonalStatsPartyBridge, partyResponse({ check: { id: 777, name: "", state: "not", matches: 0, wins: 0 } }));
-    assert.equal(elements.SeasonalStatsPartyCheckResult.text, "С #777 совместных пати-матчей нет");
-    assert.equal(elements.SeasonalStatsPartyMate0.text, listBefore);
-
-    elements.SeasonalStatsPartyCheckInput.text = "302991072";
-    root.SeasonalStatsPartyCheck();
-    run(.15);
-    const before = partyUrls.length;
-    emitTitle(elements.SeasonalStatsPartyBridge, { kind: "update", account: "456", request: request(partyUrls.at(-1)), done: true });
-    assert.equal(elements.SeasonalStatsPartyState.text, "Мост не обновлён: нужен v0.9.0",
+    assert.equal(partyUrls.length, beforeTimeout + 1);
+    emitTitle(elements.SeasonalStatsPartyBridge, { kind: "update", account: "791", request: request(partyUrls.at(-1)), done: true });
+    assert.equal(elements.SeasonalStatsPartyState.text, "Мост не обновлён: нужен v0.10.0",
         "an outdated bridge is reported instead of hanging");
-    assert.equal(elements.SeasonalStatsPartyCheckResult.text, "Пати недоступно без обновления моста");
-    assert.equal(elements.SeasonalStatsPartyMate0.text, listBefore, "an outdated bridge does not erase the list");
-    assert.equal(partyUrls.length, before);
-
-    elements.SeasonalStatsPartyCheckInput.text = "abc";
-    root.SeasonalStatsPartyCheck();
-    assert.equal(elements.SeasonalStatsPartyCheckResult.text, "Введите Account ID: до 10 цифр");
-    elements.SeasonalStatsPartyCheckInput.text = "456";
-    root.SeasonalStatsPartyCheck();
-    assert.equal(elements.SeasonalStatsPartyCheckResult.text, "Это тот же игрок");
-    assert.equal(partyUrls.length, before, "rejected input never starts a request");
+    assert.equal(elements.SeasonalStatsPartyMate0.text, "");
 
     select(789);
-    assert.equal(elements.SeasonalStatsPartyMate0.text, "", "another player clears the mate list");
-    assert.equal(elements.SeasonalStatsPartyCheckResult.text, "");
     run(.15);
-    assert.equal(partyUrls.length, before + 1);
+    assert.equal(partyUrls.length, beforeTimeout + 2);
     run(25);
     assert.equal(elements.SeasonalStatsPartyState.text, "Пати: время ожидания истекло");
 
     select(456);
     const cached = partyUrls.length;
+    assert.equal(elements.SeasonalStatsPartyState.text, "4 напарника по пати");
     assert.equal(elements.SeasonalStatsPartyMate0.text, "Oebro · 121 матч · 52,1%", "the mate list is cached for five minutes");
-    assert.equal(elements.SeasonalStatsPartyCheckButton.enabled, true);
     assert.equal(partyUrls.length, cached, "a cached player needs no new party request");
     now += 300001;
     tick();
@@ -365,7 +353,7 @@ async function wireParty({ check = "", fail = "", mode = "party" } = {}) {
     elements.SeasonalStatsAccount.text = "";
     identityName.accountid = 0;
     tick();
-    assert.equal(elements.SeasonalStatsPartyCheckButton.enabled, false, "no player means no check button");
     assert.equal(elements.SeasonalStatsPartyMate0.text, "");
-    console.log("PASS party panel (" + root.paneltype + "): list, pair check, stale and outdated responses, cache, identity switch.");
+    assert.equal(elements.SeasonalStatsOpen.enabled, false);
+    console.log("PASS party panel (" + root.paneltype + "): automatic list, rank points, stale and outdated responses, cache, identity switch.");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

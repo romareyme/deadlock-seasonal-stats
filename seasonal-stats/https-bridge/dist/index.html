@@ -9,20 +9,54 @@
     var query = new URLSearchParams(location.search);
     var account = query.get("account") || "", request = query.get("request") || "";
     var version = query.get("v") || "", mode = query.get("mode") || "", check = query.get("check") || "";
+    var accounts = query.get("accounts") || "";
     function id(value) { return /^[1-9][0-9]{0,9}$/.test(value) && Number(value) <= 4294967295; }
+    function idList(value) {
+        var parts = value.split(","), seen = {}, out = [];
+        if (!parts.length || parts.length > 12) { return ""; }
+        for (var i = 0; i < parts.length; i++) {
+            if (!id(parts[i]) || seen[parts[i]]) { return ""; }
+            seen[parts[i]] = true; out.push(parts[i]);
+        }
+        return out.join(",");
+    }
     function fail(code, prefix) {
         document.title = (prefix || "DLSWR2:") + JSON.stringify({kind: "error", code: code, account: account, request: request});
     }
-    if (!id(account) || !/^[a-zA-Z0-9_-]{1,64}$/.test(request)) {
-        document.getElementById("status").textContent = "Мост загрузки сезонной статистики Deadlock. Открывается модом игры.";
-        return;
+    var teamRank = mode === "teamrank";
+    var accountsValue = "";
+    if (teamRank) {
+        if (version !== "100") { fail("mode"); return; }
+        accountsValue = idList(accounts);
+        if (!accountsValue) { fail("accounts"); return; }
+        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(request)) { fail("request"); return; }
+    } else {
+        if (!id(account) || !/^[a-zA-Z0-9_-]{1,64}$/.test(request)) {
+            document.getElementById("status").textContent = "Мост загрузки сезонной статистики Deadlock. Открывается модом игры.";
+            return;
+        }
+        if (mode && mode !== "party") { fail("mode"); return; }
+        if (check && (!id(check) || check === account)) { fail("check"); return; }
     }
-    if (mode && mode !== "party") { fail("mode"); return; }
-    if (check && (!id(check) || check === account)) { fail("check"); return; }
     // A static host without the file answers with index.html and HTTP 200, so a missing
     // script shows up as an undefined global rather than as an `onerror` event.
+    if (version === "100") {
+        // 0.10.0: seasonal stats with rank points, party list and in-match team ranks.
+        var config = teamRank
+            ? {request: request, mode: mode, accounts: accountsValue}
+            : {account: account, request: request, mode: mode, check: check};
+        var script = document.createElement("script");
+        script.src = "bridge-v100.js?v=100";
+        script.onload = function () {
+            if (typeof seasonStatsBridgeV5 !== "function") { fail("bridge"); return; }
+            seasonStatsBridgeV5(config);
+        };
+        script.onerror = function () { fail("network"); };
+        document.head.appendChild(script);
+        return;
+    }
     if (version === "090") {
-        // 0.9.0: seasonal payload with recent form plus the `mode=party` branch.
+        // 0.9.0 mods keep loading the 0.9.0 bridge.
         var config = {account: account, request: request, mode: mode, check: check};
         var script = document.createElement("script");
         script.src = "bridge-v090.js?v=090";
@@ -48,7 +82,7 @@
         return;
     }
     if (mode) {
-        // The mod asks for party data a deployed 0.7.0 bridge cannot provide.
+        // The mod asks for data an older bridge cannot provide.
         fail("bridge");
         return;
     }

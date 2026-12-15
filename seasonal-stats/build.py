@@ -14,12 +14,13 @@ sys.path.insert(0, str(ROOT.parent / 'tools'))
 from kv3_material import Node, Reader, blocks, plain, serialize
 from vpk_assets import index, extract
 
-VERSION = '0.9.0'
+VERSION = '0.10.0'
 GAME_VERSION = '6913'
 GAME_BUILD = 27334807
-PROTOCOL_VERSION = '090'
-RUNTIME_SOURCE = 'source/seasonal_stats_v090.js'
-BRIDGE_SOURCE = 'source/bridge-v090.js'
+PROTOCOL_VERSION = '100'
+RUNTIME_SOURCE = 'source/seasonal_stats_v100.js'
+HUD_SOURCE = 'source/seasonal_stats_hud_v100.js'
+BRIDGE_SOURCE = 'source/bridge-v100.js'
 
 # Where the static bridge is published. Override with:
 #   python build.py --bridge https://example.com/some/path/
@@ -32,6 +33,7 @@ DIM = '#ffefd766'
 LINE = '#ffefd714'
 GREEN = '#69e799'
 RED = '#ee5945'
+POINTS = '#e6d38f'
 
 PANEL_STYLE = ('flow-children: down; width: 100%; padding: 12px 14px; background-color: #10130d; '
                'border-top: 1px solid ' + LINE + ';')
@@ -43,17 +45,20 @@ REQUIRED_IDS = [
     'SeasonalStats', 'SeasonalStatsRefresh', 'SeasonalStatsSeasons', 'SeasonalStatsHeroesTitle',
     'SeasonalStatsHeroesState', 'SeasonalStatsHeroes', 'SeasonalStatsHeroesCurrent', 'SeasonalStatsHeroesPrevious',
     'SeasonalStatsParty', 'SeasonalStatsPartyState', 'SeasonalStatsPartyMate0', 'SeasonalStatsPartyMate1',
-    'SeasonalStatsPartyMate2', 'SeasonalStatsPartyCheckInput', 'SeasonalStatsPartyCheckButton',
-    'SeasonalStatsPartyCheckResult', 'SeasonalStatsPartyBridge', 'SeasonalStatsOpen', 'SeasonalStatsUpdated',
+    'SeasonalStatsPartyMate2', 'SeasonalStatsPartyBridge', 'SeasonalStatsOpen', 'SeasonalStatsUpdated',
     'SeasonalStatsBridge',
 ]
 for _role in ('Current', 'Previous'):
     REQUIRED_IDS += [f'SeasonalStats{_role}{suffix}' for suffix in
-                     ('Season', 'Value', 'Detail', 'RankName', 'RankImage', 'Remaining', 'FormRow')]
+                     ('Season', 'Value', 'Detail', 'RankName', 'RankImage', 'Remaining', 'FormRow', 'Points')]
     REQUIRED_IDS += [f'SeasonalStats{_role}Form{kind}{i}' for i in range(5) for kind in ('Win', 'Loss')]
 for _side in ('Best', 'Worst'):
     for _i in range(3):
         REQUIRED_IDS += [f'SeasonalStats{_side}Name{_i}', f'SeasonalStats{_side}Value{_i}']
+
+HUD_REQUIRED_IDS = ['SeasonalStatsTeamRank', 'SeasonalStatsRankBridge']
+for _side in ('Friendly', 'Enemy'):
+    HUD_REQUIRED_IDS += [f'SeasonalStatsTeamRank{_side}{suffix}' for suffix in ('Label', 'Image', 'Name', 'Points')]
 
 
 def bridge_base():
@@ -235,16 +240,19 @@ def build_stats_panel():
         add_label(numbers, '—', f'font-size: 21px; font-weight: bold; color: {TEXT};', id=f'SeasonalStats{role}Value')
         add_label(numbers, '—', f'font-size: 12px; font-weight: semi-bold; color: #ffefd7cc; width: 100%; '
                                  'text-overflow: ellipsis; white-space: nowrap;', id=f'SeasonalStats{role}RankName')
+        add_label(numbers, '', f'font-size: 10px; font-weight: semi-bold; color: {POINTS}; width: 100%; '
+                              'margin-top: 1px; white-space: nowrap; text-overflow: ellipsis;',
+                  id=f'SeasonalStats{role}Points', visible='false')
         add_label(tile, 'Загрузка…', f'font-size: 11px; color: {SOFT}; width: 100%; margin-top: 4px; white-space: normal;',
                   id=f'SeasonalStats{role}Detail')
         form = add_panel(tile, 'flow-children: right; width: 100%; margin-top: 5px; height: 12px;',
                          id=f'SeasonalStats{role}FormRow', visible='false')
-        add_label(form, 'Форма', f'font-size: 10px; color: {DIM}; vertical-align: center; margin-right: 6px;')
+        add_label(form, 'Последние матчи', f'font-size: 10px; color: {DIM}; vertical-align: center; margin-right: 5px;')
         for i in range(5):
-            add_panel(form, f'width: 11px; height: 4px; border-radius: 2px; background-color: {GREEN}; '
-                            'margin-right: 3px; vertical-align: center;', id=f'SeasonalStats{role}FormWin{i}', visible='false')
-            add_panel(form, f'width: 11px; height: 4px; border-radius: 2px; background-color: {RED}; '
-                            'margin-right: 3px; vertical-align: center;', id=f'SeasonalStats{role}FormLoss{i}', visible='false')
+            add_panel(form, f'width: 10px; height: 4px; border-radius: 2px; background-color: {GREEN}; '
+                            'margin-right: 2px; vertical-align: center;', id=f'SeasonalStats{role}FormWin{i}', visible='false')
+            add_panel(form, f'width: 10px; height: 4px; border-radius: 2px; background-color: {RED}; '
+                            'margin-right: 2px; vertical-align: center;', id=f'SeasonalStats{role}FormLoss{i}', visible='false')
 
     hero_head = add_panel(stats, 'flow-children: right; width: 100%; margin-top: 10px;')
     add_label(hero_head, 'Герои · текущий сезон',
@@ -280,23 +288,6 @@ def build_stats_panel():
     for i in range(3):
         add_label(party, '', f'font-size: 12px; color: {TEXT}; width: 100%; margin-top: 3px; '
                              'text-overflow: ellipsis; white-space: nowrap;', id=f'SeasonalStatsPartyMate{i}')
-    add_label(party, 'Проверить пару по Account ID', f'font-size: 10px; color: {DIM}; margin-top: 7px; width: 100%;')
-    check_row = add_panel(party, 'flow-children: right; width: 100%; margin-top: 3px;')
-    ET.SubElement(check_row, 'TextEntry', {
-        'id': 'SeasonalStatsPartyCheckInput', 'placeholder': 'Account ID', 'maxchars': '10',
-        'oninputsubmit': '$.GetContextPanel().SeasonalStatsPartyCheck();',
-        'style': 'width: fill-parent-flow(1.0); height: 30px; padding: 0px 8px; font-size: 12px; '
-                 f'background-color: #0b0d0a; border: 1px solid #ffefd726; border-radius: 4px; color: {TEXT};',
-    })
-    check = ET.SubElement(check_row, 'Button', {
-        'id': 'SeasonalStatsPartyCheckButton', 'class': 'SecondaryButton light', 'enabled': 'false',
-        'onactivate': '$.GetContextPanel().SeasonalStatsPartyCheck();',
-        'style': 'width: 100px; height: 30px; margin-top: 0px; margin-right: 0px; margin-bottom: 0px; margin-left: 6px; '
-                 'padding: 0px 8px; border-width: 1px; border-radius: 4px; vertical-align: center;',
-    })
-    add_label(check, 'Проверить', 'font-size: 12px; font-family: sans; font-weight: semi-bold; margin-bottom: 0px;')
-    add_label(party, '', f'font-size: 11px; color: {TEXT}; margin-top: 4px; width: 100%; white-space: normal;',
-              id='SeasonalStatsPartyCheckResult')
     ET.SubElement(party, 'CitadelHTMLPanel', {
         'id': 'SeasonalStatsPartyBridge', 'visible': 'false', 'hittest': 'false', 'acceptsfocus': 'false',
         'style': 'width: 260px; height: 24px; opacity: 1; margin-top: 2px;',
@@ -317,10 +308,43 @@ def build_stats_panel():
     return stats
 
 
-def check_ids(stats):
-    ids = [element.attrib['id'] for element in stats.iter() if 'id' in element.attrib]
-    assert len(ids) == len(set(ids)), 'duplicate ids in seasonal stats panel'
-    missing = sorted(set(REQUIRED_IDS) - set(ids))
+def build_team_rank_panel():
+    panel = ET.Element('Panel', {
+        'id': 'SeasonalStatsTeamRank', 'visible': 'false', 'hittest': 'false', 'hittestchildren': 'false',
+        'style': 'flow-children: right; width: 280px; height: 52px; horizontal-align: center; vertical-align: top; '
+                 'margin-top: 122px; ignore-parent-flow: true; z-index: 5;',
+    })
+    for side, caption, color, radius in [
+        ('Friendly', 'ВАША КОМАНДА', GREEN, 'border-radius: 4px 0px 0px 4px;'),
+        ('Enemy', 'СОПЕРНИК', RED, 'border-radius: 0px 4px 4px 0px;'),
+    ]:
+        card = add_panel(panel, 'flow-children: down; width: 50%; padding: 5px 8px; background-color: #10130de6; '
+                                f'{radius} border-left: 3px solid {color};')
+        add_label(card, caption, f'font-size: 9px; font-weight: bold; letter-spacing: 0.8px; color: {color}; '
+                                 'width: 100%;', id=f'SeasonalStatsTeamRank{side}Label')
+        row = add_panel(card, 'flow-children: right; width: 100%; margin-top: 2px;')
+        ET.SubElement(row, 'Image', {
+            'id': f'SeasonalStatsTeamRank{side}Image', 'visible': 'false', 'hittest': 'false',
+            'scaling': 'stretch-to-fit-preserve-aspect',
+            'style': 'width: 28px; height: 24px; margin-right: 5px; vertical-align: center;',
+        })
+        column = add_panel(row, 'flow-children: down; width: fill-parent-flow(1.0); vertical-align: center;')
+        add_label(column, '—', f'font-size: 12px; font-weight: bold; color: {TEXT}; width: 100%; '
+                               'text-overflow: ellipsis; white-space: nowrap;',
+                  id=f'SeasonalStatsTeamRank{side}Name')
+        add_label(column, '', f'font-size: 10px; color: {SOFT}; width: 100%; white-space: nowrap;',
+                  id=f'SeasonalStatsTeamRank{side}Points')
+    ET.SubElement(panel, 'CitadelHTMLPanel', {
+        'id': 'SeasonalStatsRankBridge', 'visible': 'false', 'hittest': 'false', 'acceptsfocus': 'false',
+        'style': 'width: 260px; height: 24px; visibility: collapse;',
+    })
+    return panel
+
+
+def check_ids(element, required):
+    ids = [item.attrib['id'] for item in element.iter() if 'id' in item.attrib]
+    assert len(ids) == len(set(ids)), 'duplicate ids in generated panel'
+    missing = sorted(set(required) - set(ids))
     assert not missing, f'missing required ids: {missing}'
 
 
@@ -335,7 +359,7 @@ def main():
     context_name = 'citadel_ui_context_menu_player'
     page_name = 'citadel_db_page_profile'
     stats = build_stats_panel()
-    check_ids(stats)
+    check_ids(stats, REQUIRED_IDS)
 
     scripts = ET.Element('scripts')
     ET.SubElement(scripts, 'include', {'src': 's2r://panorama/scripts/seasonal_stats.vjs'})
@@ -366,7 +390,18 @@ def main():
         'style': 'flow-children: down; width: 100%; padding-right: 16px; z-index: 10;',
     })
     host.append(page_stats)
-    for name, tree in [(card_name, card), (page_name, page)]:
+
+    hud_name = 'citadel_hud_top_bar'
+    hud = ET.parse(ROOT / f'decompiled/panorama/layout/{hud_name}.xml')
+    hud_scripts = ET.Element('scripts')
+    ET.SubElement(hud_scripts, 'include', {'src': 's2r://panorama/scripts/seasonal_stats_hud.vjs'})
+    hud.getroot().insert(1, hud_scripts)
+    hud_bar = hud.getroot().find('CitadelHudTopBar')
+    assert hud_bar is not None
+    hud_panel = build_team_rank_panel()
+    check_ids(hud_panel, HUD_REQUIRED_IDS)
+    hud_bar.append(hud_panel)
+    for name, tree in [(card_name, card), (page_name, page), (hud_name, hud)]:
         ET.indent(tree, space='\t')
         tree.write(source_dir / f'layout/{name}.xml', encoding='utf-8', xml_declaration=False)
 
@@ -377,13 +412,19 @@ def main():
         if 0 <= rank['tier'] <= 11:
             rank_names[rank['tier']] = rank['name']
     assert all(rank_names)
-    runtime = (ROOT / RUNTIME_SOURCE).read_text(encoding='utf-8')
-    assert runtime.count('__BRIDGE_BASE__') == 1, 'bridge base placeholder must appear exactly once'
-    runtime = (runtime.replace('__RANK_NAMES__', json.dumps(rank_names, ensure_ascii=False))
-        .replace('__BRIDGE_BASE__', bridge_base()))
+
+    def expand(source_name):
+        source = (ROOT / source_name).read_text(encoding='utf-8')
+        assert source.count('__BRIDGE_BASE__') == 1, 'bridge base placeholder must appear exactly once'
+        assert source.count('__RANK_NAMES__') == 1, 'rank names placeholder must appear exactly once'
+        return (source.replace('__RANK_NAMES__', json.dumps(rank_names, ensure_ascii=False))
+            .replace('__BRIDGE_BASE__', bridge_base()))
+
+    runtime = expand(RUNTIME_SOURCE)
     if '--probe' in sys.argv:
         runtime = runtime.rsplit('}());', 1)[0] + (ROOT / 'source/probe.js').read_text(encoding='utf-8') + '\n}());'
     (source_dir / 'scripts/seasonal_stats.js').write_text(runtime, encoding='utf-8')
+    (source_dir / 'scripts/seasonal_stats_hud.js').write_text(expand(HUD_SOURCE), encoding='utf-8')
     sample = dict(blocks((ROOT / 'stock/panorama/layout/profile_card.vxml_c').read_bytes()))
     guid = Reader(sample[b'LaCo']).guid
     files = {}
@@ -409,7 +450,7 @@ def main():
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(blob)
     # The published bridge script is always a byte-for-byte copy of the source.
-    (ROOT / 'https-bridge/dist/bridge-v090.js').write_bytes((ROOT / BRIDGE_SOURCE).read_bytes())
+    (ROOT / 'https-bridge/dist/bridge-v100.js').write_bytes((ROOT / BRIDGE_SOURCE).read_bytes())
     target = dist / 'pak80_dir.vpk'
     pack(files, target)
     sha = hashlib.sha256(target.read_bytes()).hexdigest()
