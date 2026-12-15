@@ -1,4 +1,4 @@
-<!-- xml reconstructed by Source 2 Viewer 20.1.0.0 - https://valveresourceformat.github.io -->
+<!-- Deadlock client 6913 (Dec 11 2026); extracted with tools/extract_layouts.py -->
 <root>
 	<styles>
 		<include src="s2r://panorama/styles/citadel_base_styles.vcss" />

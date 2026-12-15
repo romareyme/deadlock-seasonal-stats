@@ -21,8 +21,21 @@
     if (check && (!id(check) || check === account)) { fail("check"); return; }
     // A static host without the file answers with index.html and HTTP 200, so a missing
     // script shows up as an undefined global rather than as an `onerror` event.
+    if (version === "090") {
+        // 0.9.0: seasonal payload with recent form plus the `mode=party` branch.
+        var config = {account: account, request: request, mode: mode, check: check};
+        var script = document.createElement("script");
+        script.src = "bridge-v090.js?v=090";
+        script.onload = function () {
+            if (typeof seasonStatsBridgeV4 !== "function") { fail("bridge"); return; }
+            seasonStatsBridgeV4(config);
+        };
+        script.onerror = function () { fail("network"); };
+        document.head.appendChild(script);
+        return;
+    }
     if (version === "080") {
-        // 0.8.0: seasonal payload plus the `mode=party` branch used by the party check.
+        // 0.8.0 mods keep loading the 0.8.0 bridge.
         var config = {account: account, request: request, mode: mode, check: check};
         var script = document.createElement("script");
         script.src = "bridge-v080.js?v=080";

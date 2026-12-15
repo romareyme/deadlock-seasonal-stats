@@ -18,6 +18,7 @@ function route(search, available = {}) {
     };
     Object.defineProperty(document, "title", { set(value) { titles.push(value); } });
     const context = { document, location: { search }, URLSearchParams, calls };
+    if (available.v4 !== false) { context.seasonStatsBridgeV4 = (config) => calls.push(["v4", config]); }
     if (available.v3 !== false) { context.seasonStatsBridgeV3 = (config) => calls.push(["v3", config]); }
     if (available.v2 !== false) { context.seasonStatsBridgeV2 = (config) => calls.push(["v2", config]); }
     if (available.legacy !== false) { context.seasonStatsBridge = (config) => calls.push(["v0", config]); }
@@ -43,7 +44,21 @@ result = route("?account=123&request=p1");
 assert.equal(result.appended[0].src, "bridge.js?v=050");
 assert.deepEqual(plain(result.calls), [["v0", { account: "123", request: "p1" }]]);
 
-// 0.8.0: seasonal load without party parameters.
+// 0.9.0: seasonal load without party parameters.
+result = route("?account=123&request=r1x5&protocol=2&v=090");
+assert.equal(result.appended[0].src, "bridge-v090.js?v=090");
+assert.deepEqual(plain(result.calls), [["v4", { account: "123", request: "r1x5", mode: "", check: "" }]]);
+
+// 0.9.0: party list.
+result = route("?account=123&request=p1z5&protocol=2&v=090&mode=party");
+assert.equal(result.appended[0].src, "bridge-v090.js?v=090");
+assert.deepEqual(plain(result.calls), [["v4", { account: "123", request: "p1z5", mode: "party", check: "" }]]);
+
+// 0.9.0: pair check.
+result = route("?account=123&request=p1z5&protocol=2&v=090&mode=party&check=456");
+assert.deepEqual(plain(result.calls), [["v4", { account: "123", request: "p1z5", mode: "party", check: "456" }]]);
+
+// 0.8.0: seasonal load without party parameters (old installed mods keep working).
 result = route("?account=123&request=r1x5&protocol=2&v=080");
 assert.equal(result.appended[0].src, "bridge-v080.js?v=080");
 assert.deepEqual(plain(result.calls), [["v3", { account: "123", request: "r1x5", mode: "", check: "" }]]);
@@ -63,6 +78,10 @@ assert.equal(result.appended.length, 0, "no script is loaded for an unanswerable
 assert.deepEqual(plain(result.error().payload), { kind: "error", code: "bridge", account: "123", request: "p1z5" });
 
 // The deployed host answers a missing bridge file with index.html and HTTP 200.
+result = route("?account=123&request=r1x5&protocol=2&v=090", { v4: false });
+assert.equal(result.error().payload.code, "bridge", "a missing bridge-v090.js must not look like a timeout");
+result = route("?account=123&request=p1z5&protocol=2&v=090&mode=party", { v4: false });
+assert.equal(result.error().payload.code, "bridge");
 result = route("?account=123&request=r1x5&protocol=2&v=080", { v3: false });
 assert.equal(result.error().payload.code, "bridge", "a missing bridge-v080.js must not look like a timeout");
 result = route("?account=123&request=p1z5&protocol=2", { v2: false });
@@ -86,7 +105,10 @@ assert.equal(route("?account=123&request=p1&v=070&mode=full").error().payload.co
     "an unknown mode is rejected for every version");
 
 // A network-level failure still reaches the mod.
+result = route("?account=123&request=p1&protocol=2&v=090");
+result.appended[0].onerror();
+assert.deepEqual(plain(result.error().payload), { kind: "error", code: "network", account: "123", request: "p1" });
 result = route("?account=123&request=p1&protocol=2&v=080");
 result.appended[0].onerror();
 assert.deepEqual(plain(result.error().payload), { kind: "error", code: "network", account: "123", request: "p1" });
-console.log("PASS bridge router: 0.5/0.7/0.8 routes, party refusal, missing-file detection, input validation.");
+console.log("PASS bridge router: 0.5/0.7/0.8/0.9 routes, party refusal, missing-file detection, input validation.");

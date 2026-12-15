@@ -6,3 +6,6 @@
 **/verification/
 **/node_modules/
 **/*deploy.tar.gz
+seasonal-stats/compiled/
+seasonal-stats/source/panorama/
+seasonal-stats/dist/verification.json
