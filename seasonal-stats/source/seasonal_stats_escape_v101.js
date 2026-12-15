@@ -392,6 +392,8 @@
         if (ui && valid(ui.panel)) { return ui; }
         var host = parentOf(root);
         if (!valid(host)) { return null; }
+        // TabContents has no flow-children by default: without "down" the panel and PlayersList overlap.
+        applyStyle(host, { flowChildren: "down" });
         var panel = createPanel("Panel", host, "SeasonalStatsTeamRank", {
             flowChildren: "right", width: "400px", horizontalAlign: "right", marginRight: "16px", marginBottom: "8px",
             visibility: "collapse"
@@ -399,7 +401,7 @@
         if (!valid(panel)) { return null; }
         function buildCard(side, caption, color, radius) {
             var card = createPanel("Panel", panel, "SeasonalStatsTeamRank" + side + "Card", {
-                flowChildren: "down", width: "50%", padding: "5px 10px", backgroundColor: "#10130de6",
+                flowChildren: "down", width: "50%", padding: "5px 10px", backgroundColor: "#1c2530f0",
                 borderRadius: radius, borderLeft: "3px solid " + color
             });
             var label = createPanel("Label", card, "SeasonalStatsTeamRank" + side + "Label", {

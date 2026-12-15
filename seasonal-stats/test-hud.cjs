@@ -169,6 +169,7 @@ function teamRank(request, rows, xp = XP) {
     const host = h.playersTabContents;
     assert.equal(host.children[0].id, "SeasonalStatsTeamRank", "panel is inserted right above the player list");
     assert.equal(host.children[1], h.playersList, "PlayersList stays after the panel");
+    assert.equal(host.style.flowChildren, "down", "tab contents flow vertically so the panel pushes the list down instead of overlapping");
     assert.equal(h.panelVisible(), false, "hidden while the Escape menu is closed");
     assert.equal(h.escape.FindChildTraverse("SeasonalStatsRankBridge") !== null, true, "collapsed HTML bridge created in the Escape root");
     assert.equal(h.urls.length, 0, "no bridge request while the Escape menu is closed");
