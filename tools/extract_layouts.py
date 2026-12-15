@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kv3_material import blocks, Reader, plain
 from vpk_assets import extract, index
 
-LAYOUTS = ('citadel_db_page_profile', 'citadel_ui_context_menu_player', 'citadel_hud_top_bar', 'profile_card')
+LAYOUTS = ('citadel_db_page_profile', 'citadel_ui_context_menu_player', 'hud_escape_menu', 'citadel_hud_top_bar', 'profile_card')
 CANDIDATES = (
     r'C:\Steam\steamapps\common\Deadlock',
     r'D:\Steam\steamapps\common\Deadlock',

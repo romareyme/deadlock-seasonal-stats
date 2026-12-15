@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import re
+import shutil
 import struct
 import sys
 import xml.etree.ElementTree as ET
@@ -14,12 +15,13 @@ sys.path.insert(0, str(ROOT.parent / 'tools'))
 from kv3_material import Node, Reader, blocks, plain, serialize
 from vpk_assets import index, extract
 
-VERSION = '0.10.0'
+VERSION = '0.10.1'
 GAME_VERSION = '6913'
 GAME_BUILD = 27334807
 PROTOCOL_VERSION = '100'
-RUNTIME_SOURCE = 'source/seasonal_stats_v100.js'
-HUD_SOURCE = 'source/seasonal_stats_hud_v100.js'
+RUNTIME_SOURCE = 'source/seasonal_stats_v101.js'
+ESCAPE_SOURCE = 'source/seasonal_stats_escape_v101.js'
+ROSTER_SOURCE = 'source/seasonal_stats_roster_v101.js'
 BRIDGE_SOURCE = 'source/bridge-v100.js'
 
 # Where the static bridge is published. Override with:
@@ -56,7 +58,7 @@ for _side in ('Best', 'Worst'):
     for _i in range(3):
         REQUIRED_IDS += [f'SeasonalStats{_side}Name{_i}', f'SeasonalStats{_side}Value{_i}']
 
-HUD_REQUIRED_IDS = ['SeasonalStatsTeamRank', 'SeasonalStatsRankBridge']
+HUD_REQUIRED_IDS = ['SeasonalStatsTeamRank']
 for _side in ('Friendly', 'Enemy'):
     HUD_REQUIRED_IDS += [f'SeasonalStatsTeamRank{_side}{suffix}' for suffix in ('Label', 'Image', 'Name', 'Points')]
 
@@ -309,16 +311,16 @@ def build_stats_panel():
 
 
 def build_team_rank_panel():
+    # Shown at the top of Escape menu -> Players tab, above the two team rosters.
     panel = ET.Element('Panel', {
         'id': 'SeasonalStatsTeamRank', 'visible': 'false', 'hittest': 'false', 'hittestchildren': 'false',
-        'style': 'flow-children: right; width: 280px; height: 52px; horizontal-align: center; vertical-align: top; '
-                 'margin-top: 122px; ignore-parent-flow: true; z-index: 5;',
+        'style': 'flow-children: right; width: 400px; horizontal-align: right; margin-right: 16px; margin-bottom: 8px;',
     })
     for side, caption, color, radius in [
         ('Friendly', 'ВАША КОМАНДА', GREEN, 'border-radius: 4px 0px 0px 4px;'),
         ('Enemy', 'СОПЕРНИК', RED, 'border-radius: 0px 4px 4px 0px;'),
     ]:
-        card = add_panel(panel, 'flow-children: down; width: 50%; padding: 5px 8px; background-color: #10130de6; '
+        card = add_panel(panel, 'flow-children: down; width: 50%; padding: 5px 10px; background-color: #10130de6; '
                                 f'{radius} border-left: 3px solid {color};')
         add_label(card, caption, f'font-size: 9px; font-weight: bold; letter-spacing: 0.8px; color: {color}; '
                                  'width: 100%;', id=f'SeasonalStatsTeamRank{side}Label')
@@ -326,18 +328,14 @@ def build_team_rank_panel():
         ET.SubElement(row, 'Image', {
             'id': f'SeasonalStatsTeamRank{side}Image', 'visible': 'false', 'hittest': 'false',
             'scaling': 'stretch-to-fit-preserve-aspect',
-            'style': 'width: 28px; height: 24px; margin-right: 5px; vertical-align: center;',
+            'style': 'width: 28px; height: 24px; margin-right: 6px; vertical-align: center;',
         })
         column = add_panel(row, 'flow-children: down; width: fill-parent-flow(1.0); vertical-align: center;')
-        add_label(column, '—', f'font-size: 12px; font-weight: bold; color: {TEXT}; width: 100%; '
+        add_label(column, '—', f'font-size: 13px; font-weight: bold; color: {TEXT}; width: 100%; '
                                'text-overflow: ellipsis; white-space: nowrap;',
                   id=f'SeasonalStatsTeamRank{side}Name')
-        add_label(column, '', f'font-size: 10px; color: {SOFT}; width: 100%; white-space: nowrap;',
+        add_label(column, '', f'font-size: 11px; color: {SOFT}; width: 100%; white-space: nowrap;',
                   id=f'SeasonalStatsTeamRank{side}Points')
-    ET.SubElement(panel, 'CitadelHTMLPanel', {
-        'id': 'SeasonalStatsRankBridge', 'visible': 'false', 'hittest': 'false', 'acceptsfocus': 'false',
-        'style': 'width: 260px; height: 24px; visibility: collapse;',
-    })
     return panel
 
 
@@ -353,6 +351,9 @@ def main():
     compiled = ROOT / 'compiled'
     dist = ROOT / 'dist'
     dist.mkdir(exist_ok=True)
+    # Generated sources are rebuilt from scratch so removed panels/scripts never linger in the VPK.
+    shutil.rmtree(source_dir, ignore_errors=True)
+    shutil.rmtree(compiled, ignore_errors=True)
     for folder in ('layout', 'scripts'):
         (source_dir / folder).mkdir(parents=True, exist_ok=True)
     card_name = 'profile_card'
@@ -391,17 +392,33 @@ def main():
     })
     host.append(page_stats)
 
+    # Top bar only hosts the invisible roster capture script; no HUD overlay is added.
     hud_name = 'citadel_hud_top_bar'
     hud = ET.parse(ROOT / f'decompiled/panorama/layout/{hud_name}.xml')
     hud_scripts = ET.Element('scripts')
-    ET.SubElement(hud_scripts, 'include', {'src': 's2r://panorama/scripts/seasonal_stats_hud.vjs'})
+    ET.SubElement(hud_scripts, 'include', {'src': 's2r://panorama/scripts/seasonal_stats_roster.vjs'})
     hud.getroot().insert(1, hud_scripts)
-    hud_bar = hud.getroot().find('CitadelHudTopBar')
-    assert hud_bar is not None
-    hud_panel = build_team_rank_panel()
-    check_ids(hud_panel, HUD_REQUIRED_IDS)
-    hud_bar.append(hud_panel)
-    for name, tree in [(card_name, card), (page_name, page), (hud_name, hud)]:
+
+    # Escape menu -> Players tab: team rank panel goes above the two team rosters.
+    escape_name = 'hud_escape_menu'
+    escape = ET.parse(ROOT / f'decompiled/panorama/layout/{escape_name}.xml')
+    escape_scripts = ET.Element('scripts')
+    ET.SubElement(escape_scripts, 'include', {'src': 's2r://panorama/scripts/seasonal_stats_escape.vjs'})
+    escape.getroot().insert(1, escape_scripts)
+    players_tab = escape.getroot().find('.//TabContents[@id="PlayersTabContents"]')
+    assert players_tab is not None
+    escape_panel = build_team_rank_panel()
+    check_ids(escape_panel, HUD_REQUIRED_IDS)
+    players_tab.insert(0, escape_panel)
+    # The collapsed HTML bridge sits directly in the Escape menu root (like other HUD HTML panels),
+    # so it still loads while the visual panel is hidden until the first response arrives.
+    escape_root = escape.getroot().find('CitadelHudEscapeMenu')
+    assert escape_root is not None
+    ET.SubElement(escape_root, 'CitadelHTMLPanel', {
+        'id': 'SeasonalStatsRankBridge', 'visible': 'false', 'hittest': 'false', 'acceptsfocus': 'false',
+        'style': 'width: 260px; height: 24px; visibility: collapse;',
+    })
+    for name, tree in [(card_name, card), (page_name, page), (hud_name, hud), (escape_name, escape)]:
         ET.indent(tree, space='\t')
         tree.write(source_dir / f'layout/{name}.xml', encoding='utf-8', xml_declaration=False)
 
@@ -424,7 +441,8 @@ def main():
     if '--probe' in sys.argv:
         runtime = runtime.rsplit('}());', 1)[0] + (ROOT / 'source/probe.js').read_text(encoding='utf-8') + '\n}());'
     (source_dir / 'scripts/seasonal_stats.js').write_text(runtime, encoding='utf-8')
-    (source_dir / 'scripts/seasonal_stats_hud.js').write_text(expand(HUD_SOURCE), encoding='utf-8')
+    (source_dir / 'scripts/seasonal_stats_escape.js').write_text(expand(ESCAPE_SOURCE), encoding='utf-8')
+    (source_dir / 'scripts/seasonal_stats_roster.js').write_text((ROOT / ROSTER_SOURCE).read_text(encoding='utf-8'), encoding='utf-8')
     sample = dict(blocks((ROOT / 'stock/panorama/layout/profile_card.vxml_c').read_bytes()))
     guid = Reader(sample[b'LaCo']).guid
     files = {}

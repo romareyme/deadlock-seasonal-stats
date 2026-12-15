@@ -1,15 +1,17 @@
 (function () {
     "use strict";
+    // Shows the average rank and rank points of both teams in the Escape menu -> Players tab.
+    // The 6v6 roster comes from the pregame ranked summary (published on the UI root by
+    // seasonal_stats_roster.js, with a direct read as fallback when it is still in the tree).
+    var ROSTER_ATTRIBUTE = "seasonal_stats_roster_v1";
     var root = $.GetContextPanel();
     var bridgeBase = "__BRIDGE_BASE__";
     var rankNames = __RANK_NAMES__;
     var ROMAN = ["", "I", "II", "III", "IV", "V", "VI"];
-    var HIDE_CLASSES = ["HudTakeoverEnabled", "GameStatePreGame", "GameStatePreGameWait", "connectedToHeroTesting",
-        "GameStateHeroSelection", "GameStateMatchIntro", "GameStatePostGame", "GameStateEnd",
-        "connectedToHideout", "InHideout", "inHideoutIntro", "ShowEscapeMenu", "wants_scoreboard", "gScoreboardOpen"];
     var roster = null, signature = "", result = null;
     var request = "", generation = 0, pending = false, pendingSignature = "", pendingIds = null;
-    var retryAt = 0, cache = {}, cacheOrder = [], bridge = null, summary = null, nextSummaryLook = 0;
+    var retryAt = 0, cache = {}, cacheOrder = [], bridge = null;
+    var summary = null, nextSummaryLook = 0;
     var shownImages = { friendly: "", enemy: "" }, lastRenderKey = "";
     function valid(panel) { return !!(panel && panel.IsValid && panel.IsValid()); }
     function find(id) {
@@ -18,9 +20,6 @@
     function text(id, value) {
         var panel = find(id);
         if (valid(panel) && panel.text !== value) { panel.text = value; }
-    }
-    function hasClass(panel, name) {
-        try { return !!(valid(panel) && panel.BHasClass && panel.BHasClass(name)); } catch (ignore) { return false; }
     }
     function integer(value) { return typeof value === "number" && isFinite(value) && value >= 0 && value % 1 === 0; }
     function account(value) {
@@ -47,28 +46,60 @@
         }
         return true;
     }
+    function hasClass(panel, name) {
+        try { return !!(valid(panel) && panel.BHasClass && panel.BHasClass(name)); } catch (ignore) { return false; }
+    }
+    function parentOf(panel) {
+        try { return panel.GetParent ? panel.GetParent() : null; } catch (ignore) { return null; }
+    }
+    function menuOpen() {
+        var hud = hudRoot();
+        // While the Escape menu is closed the HTML bridge stays idle; the request starts on ESC.
+        return valid(hud) ? hasClass(hud, "ShowEscapeMenu") : true;
+    }
+    function documentRoot() {
+        var current = root, top = root, depth = 0;
+        while (valid(current) && depth++ < 32) {
+            top = current;
+            var parent = parentOf(current);
+            if (!valid(parent) || parent === current) { break; }
+            current = parent;
+        }
+        return top;
+    }
     function hudRoot() {
-        var panel = root, fallback = root, depth = 0;
-        while (valid(panel) && depth++ < 24) {
-            fallback = panel;
-            if (panel.paneltype === "CitadelHud") { return panel; }
-            try { panel = panel.GetParent && panel.GetParent(); } catch (ignore) { panel = null; }
-        }
-        return fallback;
-    }
-    function hiddenByHud() {
         var panel = root, depth = 0;
-        while (valid(panel) && depth++ < 24) {
-            for (var i = 0; i < HIDE_CLASSES.length; i++) {
-                if (hasClass(panel, HIDE_CLASSES[i])) { return true; }
-            }
-            try { panel = panel.GetParent && panel.GetParent(); } catch (ignore) { panel = null; }
+        while (valid(panel) && depth++ < 32) {
+            if (panel.paneltype === "CitadelHud") { return panel; }
+            panel = parentOf(panel);
         }
-        return false;
+        return null;
     }
-    function findSummary(hud) {
-        if (!valid(hud) || !hud.FindChildTraverse) { return null; }
-        try { return hud.FindChildTraverse("RankedPlayerSummary"); } catch (ignore) { return null; }
+    function buildRoster(team1, team2, localTeam) {
+        if (!Array.isArray(team1) || !Array.isArray(team2) || team1.length !== 6 || team2.length !== 6) { return null; }
+        var a = [], b = [], seen = {}, i, id;
+        for (i = 0; i < 6; i++) {
+            id = account(team1[i]);
+            if (!id || seen[id]) { return null; }
+            seen[id] = true; a.push(id);
+        }
+        for (i = 0; i < 6; i++) {
+            id = account(team2[i]);
+            if (!id || seen[id]) { return null; }
+            seen[id] = true; b.push(id);
+        }
+        var local = localTeam === "team1" || localTeam === "team2" ? localTeam : "";
+        return {
+            signature: a.join(",") + "|" + b.join(",") + "|" + local,
+            roster: { team1: a, team2: b, localTeam: local }
+        };
+    }
+    function parseSharedRoster(raw) {
+        if (typeof raw !== "string" || !raw.length || raw.length > 2048) { return null; }
+        var data;
+        try { data = JSON.parse(raw); } catch (ignore) { return null; }
+        if (!data || typeof data !== "object" || data.v !== 1) { return null; }
+        return buildRoster(data.team1, data.team2, data.local);
     }
     function panelAccount(panel) {
         if (!valid(panel)) { return ""; }
@@ -103,7 +134,7 @@
         }
         return team;
     }
-    function readRoster(target) {
+    function readSummaryRoster(target) {
         if (!valid(target)) { return null; }
         var t1 = null, t2 = null;
         try {
@@ -111,17 +142,8 @@
             t2 = target.FindChildTraverse("Team2Players");
         } catch (ignore) { return null; }
         var a = readTeam(t1), b = readTeam(t2);
-        if (a.ids.length !== 6 || b.ids.length !== 6) { return null; }
-        var seen = {}, all = a.ids.concat(b.ids);
-        for (var i = 0; i < all.length; i++) {
-            if (seen[all[i]]) { return null; }
-            seen[all[i]] = true;
-        }
-        var localTeam = a.local && !b.local ? "team1" : b.local && !a.local ? "team2" : "";
-        return {
-            signature: "1:" + a.ids.join(",") + "|2:" + b.ids.join(",") + "|" + localTeam,
-            roster: { team1: a.ids, team2: b.ids, localTeam: localTeam }
-        };
+        var local = a.local && !b.local ? "team1" : b.local && !a.local ? "team2" : "";
+        return buildRoster(a.ids, b.ids, local);
     }
     function resolveBridge() {
         if (valid(bridge)) { return bridge; }
@@ -248,10 +270,10 @@
     }
     function render() {
         var view = currentView();
-        var show = !!view && !hiddenByHud();
+        var show = !!view;
         if (view) {
             var key = view.friendlyLabel + "|" + view.friendly.name + "|" + view.friendly.average + "|" +
-                view.enemyLabel + "|" + view.enemy.name + "|" + view.enemy.average + "|" + show;
+                view.enemyLabel + "|" + view.enemy.name + "|" + view.enemy.average;
             if (key !== lastRenderKey) {
                 lastRenderKey = key;
                 text("SeasonalStatsTeamRankFriendlyLabel", view.friendlyLabel);
@@ -280,18 +302,25 @@
         }
         lastRenderKey = "";
     }
-    function poll() {
+    function readRoster() {
+        var doc = documentRoot(), shared = null;
+        if (valid(doc)) {
+            try { shared = parseSharedRoster(doc.GetAttributeString(ROSTER_ATTRIBUTE, "")); } catch (ignore) { shared = null; }
+        }
+        if (shared) { return shared; }
+        // Fallback: the pregame summary may still be mounted while the Escape layout is already loaded.
         var hud = hudRoot();
+        if (!valid(hud)) { return null; }
         if (!valid(summary) && Date.now() >= nextSummaryLook) {
-            summary = findSummary(hud);
-            // Once the roster is known, only occasional rescans are needed in case a new match recreated the summary.
+            try { summary = hud.FindChildTraverse ? hud.FindChildTraverse("RankedPlayerSummary") : null; } catch (ignore) { summary = null; }
             nextSummaryLook = Date.now() + (roster ? 2000 : 250);
         }
-        if (valid(summary)) {
-            var next = readRoster(summary);
-            if (next && next.signature !== signature) { applyRoster(next); }
-        }
-        if (signature && !pending && Date.now() >= retryAt) {
+        return valid(summary) ? readSummaryRoster(summary) : null;
+    }
+    function poll() {
+        var next = readRoster();
+        if (next && next.signature !== signature) { applyRoster(next); }
+        if (signature && !pending && Date.now() >= retryAt && menuOpen()) {
             var cached = cache[signature];
             if (cached && cached.expires > Date.now()) {
                 if (result !== cached.result) { result = cached.result; lastRenderKey = ""; }
