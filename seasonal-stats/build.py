@@ -15,12 +15,12 @@ sys.path.insert(0, str(ROOT.parent / 'tools'))
 from kv3_material import Node, Reader, blocks, plain, serialize
 from vpk_assets import index, extract
 
-VERSION = '0.10.1'
+VERSION = '0.10.2'
 GAME_VERSION = '6913'
 GAME_BUILD = 27334807
 PROTOCOL_VERSION = '100'
-RUNTIME_SOURCE = 'source/seasonal_stats_v101.js'
-ESCAPE_SOURCE = 'source/seasonal_stats_escape_v101.js'
+RUNTIME_SOURCE = 'source/seasonal_stats_v102.js'
+ESCAPE_SOURCE = 'source/seasonal_stats_escape_v102.js'
 BRIDGE_SOURCE = 'source/bridge-v100.js'
 
 # Where the static bridge is published. Override with:

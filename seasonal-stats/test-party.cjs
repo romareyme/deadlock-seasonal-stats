@@ -309,7 +309,7 @@ async function wire({ mode = "party", check = "", accounts = "", fail = "" } = {
     assert.equal(elements.SeasonalStatsCurrentFormWin3.visible, false, "slots past the known form stay hidden");
     assert.equal(elements.SeasonalStatsCurrentFormLoss3.visible, false);
     assert.match(elements.SeasonalStatsCurrentRemaining.text, /^ещё \d+ (день|дня|дней)$/);
-    assert.equal(elements.SeasonalStatsUpdated.text, "Seasonal Stats 0.10.1 · Deadlock API");
+    assert.equal(elements.SeasonalStatsUpdated.text, "Seasonal Stats 0.10.2 · Deadlock API");
     assert.equal(elements.SeasonalStatsHeroesCurrent.classes.light, true, "the selected hero tab is highlighted");
     assert.equal(elements.SeasonalStatsHeroesPrevious.classes.light, false);
     assert.equal(elements.SeasonalStatsHeroesCurrent.enabled, true, "the selected hero tab stays enabled");
