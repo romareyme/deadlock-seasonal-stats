@@ -1,13 +1,13 @@
 "use strict";
 const assert = require("node:assert/strict"), fs = require("node:fs"), vm = require("node:vm"), path = require("node:path");
 
-/* ---------- Escape menu -> Players tab: team average rank panel ---------- */
+/* ---------- Escape menu -> Players tab: team average rank panel (runtime-built, players_list.vxml) ---------- */
 function makePanel(id, opts = {}) {
     const classes = new Set(opts.classes || []);
     const panel = {
         id, paneltype: opts.paneltype || "Panel", text: opts.text || "", visible: opts.visible !== false,
         accountid: opts.accountid, children: [], dynamicClasses: new Set(), parent: null, image: "",
-        attributes: new Map(), selected: !!opts.selected, _classes: classes,
+        attributes: new Map(), selected: !!opts.selected, _classes: classes, style: {},
         IsValid() { return true; },
         IsSelected() { return this.selected; },
         BHasClass(name) { return this.dynamicClasses.has(name) || classes.has(name); },
@@ -34,40 +34,35 @@ function makePanel(id, opts = {}) {
         GetChild(index) { return this.children[index]; },
         SetImage(url) { this.image = url; },
         add(child) { child.parent = this; this.children.push(child); return child; },
-        remove(child) { const i = this.children.indexOf(child); if (i >= 0) { this.children.splice(i, 1); child.parent = null; } }
+        remove(child) { const i = this.children.indexOf(child); if (i >= 0) { this.children.splice(i, 1); child.parent = null; } },
+        MoveChildBefore(child, before) {
+            this.remove(child);
+            const index = this.children.indexOf(before);
+            this.children.splice(index >= 0 ? index : this.children.length, 0, child);
+            child.parent = this;
+        }
     };
     return panel;
 }
 
-const ATTR = "seasonal_stats_roster_v1";
 const XP = [1000, 1000, 1000, 1000, 1000, 1500];
 
 function createHarness() {
     const doc = makePanel("DocumentRoot");
     const hud = doc.add(makePanel("Hud", { paneltype: "CitadelHud" }));
-    const topBar = hud.add(makePanel("TopBar", { paneltype: "CitadelHudTopBar" }));
     const escape = hud.add(makePanel("EscapeMenu", { paneltype: "CitadelHudEscapeMenu" }));
     const summary = hud.add(makePanel("RankedPlayerSummary", { paneltype: "CitadelHudRankedPlayerSummary" }));
     const summaryTeam1 = summary.add(makePanel("Team1Players"));
     const summaryTeam2 = summary.add(makePanel("Team2Players"));
     const playersTab = escape.add(makePanel("PlayersTab", { selected: false }));
     const playersTabContents = escape.add(makePanel("PlayersTabContents", { selected: false }));
-    const panelRoot = escape.add(makePanel("SeasonalStatsTeamRank", { visible: false }));
-    for (const side of ["Team1", "Team2"]) {
-        panelRoot.add(makePanel("SeasonalStatsTeamRank" + side + "Label", { visible: true }));
-        panelRoot.add(makePanel("SeasonalStatsTeamRank" + side + "Image", { visible: false }));
-        panelRoot.add(makePanel("SeasonalStatsTeamRank" + side + "Name", { visible: true, text: "—" }));
-        panelRoot.add(makePanel("SeasonalStatsTeamRank" + side + "Points", { visible: true }));
-    }
-    const bridge = escape.add(makePanel("SeasonalStatsRankBridge"));
-    const urls = [];
-    bridge.SetURL = (url) => { urls.push(url); };
+    const playersList = playersTabContents.add(makePanel("PlayersList", { paneltype: "CitadelPlayersList" }));
+    playersList.add(makePanel("Teams"));
 
-    let now = 1797345000000;
-    const rosterQueue = [], escapeQueue = [], titles = new Map(), mainToAccount = new Map();
-    let activeCard = null, dismissCount = 0, activatedCount = 0;
-    const failOnce = new Set(), failedOnce = new Set();
-    function dispatchEvent(event, target, arg) {
+    const urls = [], titles = new Map(), mainToAccount = new Map();
+    let now = 1797345000000, activeCard = null, dismissCount = 0, activatedCount = 0;
+    const failOnce = new Set(), failedOnce = new Set(), escapeQueue = [];
+    function dispatchEvent(event, target) {
         if (event === "Activated" && mainToAccount.has(target)) {
             activatedCount++;
             if (failOnce.has(target) && !failedOnce.has(target)) { failedOnce.add(target); return; }
@@ -83,27 +78,28 @@ function createHarness() {
         dismissCount++;
         if (activeCard) { doc.remove(activeCard); activeCard = null; }
     }
-    const clock = { now: () => now };
-    const shell = {
-        GetContextPanel: () => topBar,
-        Schedule: (delay, cb) => rosterQueue.push({ delay, cb })
+    const createdPanels = [];
+    const $ = {
+        GetContextPanel: () => playersList,
+        Schedule: (delay, cb) => escapeQueue.push({ delay, cb }),
+        RegisterEventHandler: (event, target, cb) => { if (event === "HTMLTitle") { titles.set(target, cb); } },
+        DispatchEvent: dispatchEvent,
+        CreatePanel: (type, parent, id) => {
+            const panel = makePanel(id || "", { paneltype: type });
+            if (type === "CitadelHTMLPanel") { panel.SetURL = (url) => { urls.push(url); }; }
+            if (parent && parent.add) { parent.add(panel); }
+            createdPanels.push(panel);
+            return panel;
+        }
     };
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, "source/panorama/scripts/seasonal_stats_roster.js"), "utf8"), {
-        $: shell, Date: clock, Math, JSON, encodeURIComponent, decodeURIComponent, isFinite
-    });
+    const clock = { now: () => now };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, "source/panorama/scripts/seasonal_stats_escape.js"), "utf8"), {
-        $: {
-            GetContextPanel: () => escape,
-            Schedule: (delay, cb) => escapeQueue.push({ delay, cb }),
-            RegisterEventHandler: (event, target, cb) => { if (event === "HTMLTitle") { titles.set(target, cb); } },
-            DispatchEvent: dispatchEvent
-        },
-        DismissAllContextMenus: dismissContextMenus, DropInputFocus: () => {},
+        $, DismissAllContextMenus: dismissContextMenus, DropInputFocus: () => {},
         Date: clock, Math, JSON, encodeURIComponent, decodeURIComponent, isFinite
     });
-    function run(queue, delay) {
-        const pending = queue.filter((item) => item.delay === delay);
-        queue.splice(0, queue.length, ...queue.filter((item) => item.delay !== delay));
+    function run(delay) {
+        const pending = escapeQueue.filter((item) => item.delay === delay);
+        escapeQueue.splice(0, escapeQueue.length, ...escapeQueue.filter((item) => item.delay !== delay));
         pending.forEach((item) => item.cb());
         return pending.length;
     }
@@ -123,12 +119,10 @@ function createHarness() {
             player.add(makePanel("UserName", { paneltype: "CitadelUserName", accountid: account }));
         });
     }
-    function setSummary(team1, team2) { setSummaryTeam(summaryTeam1, team1); setSummaryTeam(summaryTeam2, team2); }
     function setPlayersList(teamAccounts, teamNames) {
-        for (const child of [...playersListChildren()]) { child.parent = null; }
-        playersListChildren().length = 0;
+        playersList.children.length = 0;
         mainToAccount.clear();
-        const teams = escape.FindChildTraverse("PlayersList").add(makePanel("Teams"));
+        const teams = playersList.add(makePanel("Teams"));
         teamAccounts.forEach((accounts, ti) => {
             const team = teams.add(makePanel("Team" + ti));
             team.add(makePanel("TeamNameLabel", { classes: ["TeamName"], text: teamNames[ti] }));
@@ -141,24 +135,21 @@ function createHarness() {
             });
         });
     }
-    let playersList = null;
-    function playersListChildren() { return playersList ? playersList.children : []; }
-    function ensurePlayersList() {
-        playersList = escape.add(makePanel("PlayersList", { paneltype: "CitadelPlayersList" }));
-    }
-    ensurePlayersList();
+    function bridgePanel() { return escape.FindChildTraverse("SeasonalStatsRankBridge"); }
     return {
-        doc, hud, escape, panelRoot, bridge, urls, summary, playersTab, playersTabContents, escapeQueue, rosterQueue,
-        get now() { return now; }, setNow(value) { now = value; }, advance(ms) { now += ms; },
+        doc, hud, escape, playersList, playersTabContents, playersTab, urls, summary, createdPanels, mainNames: () => Array.from(mainToAccount.keys()),
+        get now() { return now; }, advance(ms) { now += ms; },
         get dismissCount() { return dismissCount; }, get activatedCount() { return activatedCount; },
-        failOnceOn: (index) => failOnce.add(index), mainOf: (index) => Array.from(mainToAccount.keys())[index],
-        rosterTick() { assert.ok(run(rosterQueue, 0.25), "roster tick is always scheduled"); },
-        escapeTick() { assert.ok(run(escapeQueue, 0.25), "escape tick is always scheduled"); },
-        runEscape(delay) { return run(escapeQueue, delay); },
+        failOnceOn: (index) => failOnce.add(Array.from(mainToAccount.keys())[index]),
+        setPlayersTab(selected) { playersTab.selected = selected; playersTabContents.selected = selected; },
+        escapeTick() { assert.ok(run(0.25), "escape tick is always scheduled"); },
+        runEscape(delay) { return run(delay); },
         drainProbeTimers,
-        find(id) { return panelRoot.FindChildTraverse(id); },
-        emit(payload) { titles.get(bridge)(bridge, "DLSWR2:" + JSON.stringify(payload)); },
-        setSummary, setPlayersList
+        find(id) { return doc.FindChildTraverse(id); },
+        panelVisible() { const p = doc.FindChildTraverse("SeasonalStatsTeamRank"); return !!p && p.style.visibility === "visible"; },
+        emit(payload) { titles.get(bridgePanel())(bridgePanel(), "DLSWR2:" + JSON.stringify(payload)); },
+        setSummary(team1, team2) { setSummaryTeam(summaryTeam1, team1); setSummaryTeam(summaryTeam2, team2); },
+        setPlayersList, escapeQueue
     };
 }
 function requestOf(url) { return new URL(url).searchParams.get("request"); }
@@ -166,26 +157,24 @@ function teamRank(request, rows, xp = XP) {
     return { kind: "teamrank", request, season: { name: "Beta Season 2", key: "season_2:2", start: 1793908800, end: 1804802400, xp }, players: rows };
 }
 
-/* ================= Scenario A: pregame summary roster -> shared attribute -> ESC panel ================= */
+/* ================= Scenario A: pregame summary roster -> ESC panel ================= */
 {
     const h = createHarness();
     h.setPlayersList([[101, 102, 103, 104, 105, 106], [201, 202, 203, 204, 205, 206]], ["The Hidden King", "The Archmother"]);
-    h.playersTab.selected = true;
-
-    // 1. Top bar script captures the pregame 6v6 roster and publishes it on the UI root.
-    h.setSummary([101, 102, 103, 104, 105, 106], [201, 202, 203, 204, 205, 206]);
-    h.rosterTick();
-    assert.deepEqual(JSON.parse(h.doc.GetAttributeString(ATTR, "")), {
-        v: 1, team1: ["101", "102", "103", "104", "105", "106"], team2: ["201", "202", "203", "204", "205", "206"]
-    }, "roster is published to the shared root attribute for the Escape-menu script");
-    h.setSummary([101, 102, 103, 104, 105], [201, 202, 203, 204, 205, 206]);
-    h.rosterTick();
-    assert.equal(JSON.parse(h.doc.GetAttributeString(ATTR, "")).team1.length, 6, "incomplete roster is ignored");
+    h.setPlayersTab(true);
     h.setSummary([101, 102, 103, 104, 105, 106], [201, 202, 203, 204, 205, 206]);
 
-    // 2. Escape-menu script reads the shared roster; the lookup starts only when ESC menu is open.
+    // 1. Before ESC opens: the panel is built dynamically above the player list and stays collapsed; no requests.
     h.escapeTick();
+    const host = h.playersTabContents;
+    assert.equal(host.children[0].id, "SeasonalStatsTeamRank", "panel is inserted right above the player list");
+    assert.equal(host.children[1], h.playersList, "PlayersList stays after the panel");
+    assert.equal(h.panelVisible(), false, "hidden while the Escape menu is closed");
+    assert.equal(h.escape.FindChildTraverse("SeasonalStatsRankBridge") !== null, true, "collapsed HTML bridge created in the Escape root");
     assert.equal(h.urls.length, 0, "no bridge request while the Escape menu is closed");
+    assert.equal(h.activatedCount, 0, "no probing when the summary roster is available");
+
+    // 2. ESC open on Players tab: one team-rank lookup with the summary roster.
     h.hud.dynamicClasses.add("ShowEscapeMenu");
     h.escapeTick();
     assert.equal(h.urls.length, 1, "one team-rank lookup per roster once ESC is open");
@@ -194,43 +183,45 @@ function teamRank(request, rows, xp = XP) {
     assert.equal(firstUrl.searchParams.get("v"), "100");
     assert.equal(firstUrl.searchParams.get("protocol"), "2");
     assert.equal(firstUrl.searchParams.get("accounts"), "101,102,103,104,105,106,201,202,203,204,205,206");
-    assert.equal(h.find("SeasonalStatsTeamRank").visible, false, "panel stays hidden until ranks arrive");
+    assert.equal(h.panelVisible(), false, "panel stays hidden until ranks arrive");
     const firstRequest = requestOf(h.urls[0]);
 
     // 3. Valid payload: two ranked players on team1, all six on team2.
     h.emit({ kind: "loading", stage: "teamrank", request: firstRequest });
     h.escapeTick();
-    assert.equal(h.find("SeasonalStatsTeamRank").visible, false);
+    assert.equal(h.panelVisible(), false);
     h.emit(teamRank(firstRequest, [
         { id: 101, badge: 74, points: 42025 },
         { id: 102, badge: 41, points: 19500 },
         { id: 201, badge: 42, points: 20850 }, { id: 202, badge: 42, points: 20850 }, { id: 203, badge: 42, points: 20850 },
         { id: 204, badge: 42, points: 20850 }, { id: 205, badge: 42, points: 20850 }, { id: 206, badge: 42, points: 20850 }
     ]));
-    assert.equal(h.find("SeasonalStatsTeamRank").visible, true, "panel appears once both teams have rank data");
+    assert.equal(h.panelVisible(), true, "panel appears once both teams have rank data");
     assert.equal(h.find("SeasonalStatsTeamRankTeam1Label").text, "The Hidden King", "team label follows the ESC team header");
     assert.equal(h.find("SeasonalStatsTeamRankTeam2Label").text, "The Archmother");
     assert.equal(h.find("SeasonalStatsTeamRankTeam1Name").text, "Mystic V", "30763 points maps to tier 5 subrank 5");
     assert.equal(h.find("SeasonalStatsTeamRankTeam1Points").text, "30 763 очка");
     assert.equal(h.find("SeasonalStatsTeamRankTeam1Image").image, "https://api.deadlock-api.com/v1/assets/ranks/5/5/image?format=png");
-    assert.equal(h.find("SeasonalStatsTeamRankTeam1Image").visible, true);
+    assert.equal(h.find("SeasonalStatsTeamRankTeam1Image").style.visibility, "visible");
     assert.equal(h.find("SeasonalStatsTeamRankTeam2Name").text, "Sentinel II", "20850 points maps to tier 4 subrank 2");
     assert.equal(h.find("SeasonalStatsTeamRankTeam2Points").text, "20 850 очков");
     assert.equal(h.find("SeasonalStatsTeamRankTeam2Image").image, "https://api.deadlock-api.com/v1/assets/ranks/4/2/image?format=png");
+    assert.equal(h.find("SeasonalStatsTeamRankTeam1Card").style.borderLeft, "3px solid #fbdca0");
+    assert.equal(h.find("SeasonalStatsTeamRankTeam2Card").style.borderLeft, "3px solid #bdcbff");
 
     // 4. Cached result means no further requests while the same roster stays on screen.
-    h.rosterTick(); h.escapeTick(); h.escapeTick();
+    h.escapeTick(); h.escapeTick();
     assert.equal(h.urls.length, 1);
 
-    // 5. Stale response is ignored; a new roster triggers a new lookup and replaces the old result.
+    // 5. Stale response is ignored; a new summary roster triggers a new lookup.
     h.emit(teamRank(firstRequest, [{ id: 101, badge: 74, points: 99999 }])); h.escapeTick();
     assert.equal(h.find("SeasonalStatsTeamRankTeam1Name").text, "Mystic V");
     assert.equal(h.urls.length, 1);
     h.setSummary([301, 302, 303, 304, 305, 306], [401, 402, 403, 404, 405, 406]);
-    h.rosterTick(); h.escapeTick();
+    h.escapeTick();
     assert.equal(h.urls.length, 2);
     assert.equal(new URL(h.urls[1]).searchParams.get("accounts"), "301,302,303,304,305,306,401,402,403,404,405,406");
-    assert.equal(h.find("SeasonalStatsTeamRank").visible, false, "hidden while the new roster ranks load");
+    assert.equal(h.panelVisible(), false, "hidden while the new roster ranks load");
     const secondRequest = requestOf(h.urls[1]);
     h.emit(teamRank(secondRequest, [{ id: 301, badge: 116, points: 88560 }, { id: 302, badge: 116, points: 88560 }, { id: 401, badge: 41, points: 19500 }]));
     assert.equal(h.find("SeasonalStatsTeamRankTeam1Name").text, "Eternus VI", "Eternus is capped at VI regardless of extra points");
@@ -240,10 +231,10 @@ function teamRank(request, rows, xp = XP) {
 
     // 6. Malformed payload -> backoff -> retry; error event -> backoff -> retry; watchdog -> retry.
     h.setSummary([501, 502, 503, 504, 505, 506], [601, 602, 603, 604, 605, 606]);
-    h.rosterTick(); h.escapeTick();
+    h.escapeTick();
     assert.equal(h.urls.length, 3);
     h.emit(teamRank(requestOf(h.urls[2]), [{ id: 501, badge: 41, points: -5 }]));
-    assert.equal(h.find("SeasonalStatsTeamRank").visible, false, "negative points are rejected");
+    assert.equal(h.panelVisible(), false, "negative points are rejected");
     h.escapeTick();
     assert.equal(h.urls.length, 3, "failed payload backs off instead of hammering the bridge");
     h.advance(15001); h.escapeTick();
@@ -259,14 +250,14 @@ function teamRank(request, rows, xp = XP) {
     h.advance(30001); h.escapeTick();
     assert.equal(h.urls.length, 6);
     h.emit(teamRank(requestOf(h.urls[5]), [{ id: 501, badge: 41, points: 19500 }, { id: 601, badge: 42, points: 20850 }]));
-    assert.equal(h.find("SeasonalStatsTeamRank").visible, true);
+    assert.equal(h.panelVisible(), true);
     assert.equal(h.find("SeasonalStatsTeamRankTeam1Name").text, "Sentinel I");
     assert.equal(h.find("SeasonalStatsTeamRankTeam2Name").text, "Sentinel II");
 
     // 7. Five-minute cache expires and refreshes in place while old numbers stay visible.
     h.advance(300001); h.escapeTick();
     assert.equal(h.urls.length, 7, "expired cache starts a refresh");
-    assert.equal(h.find("SeasonalStatsTeamRank").visible, true, "stale data stays visible while refreshing");
+    assert.equal(h.panelVisible(), true, "stale data stays visible while refreshing");
     h.emit(teamRank(requestOf(h.urls[6]), [{ id: 501, badge: 81, points: 42200 }, { id: 601, badge: 81, points: 42200 }]));
     assert.equal(h.find("SeasonalStatsTeamRankTeam1Name").text, "Emissary IV", "42200 points maps to tier 7 subrank 4");
     assert.equal(h.find("SeasonalStatsTeamRankTeam1Points").text, "42 200 очков");
@@ -274,19 +265,8 @@ function teamRank(request, rows, xp = XP) {
     // 8. Missing rank data hides the panel instead of showing a fake average.
     h.advance(300001); h.escapeTick();
     h.emit(teamRank(requestOf(h.urls[7]), []));
-    assert.equal(h.find("SeasonalStatsTeamRank").visible, false, "no ranked players means no panel");
+    assert.equal(h.panelVisible(), false, "no ranked players means no panel");
     assert.equal(h.urls.length, 8);
-
-    // 9. Fallback: without the shared attribute, the Escape script reads the pregame summary directly.
-    h.doc.attributes.delete(ATTR);
-    h.setSummary([701, 702, 703, 704, 705, 706], [801, 802, 803, 804, 805, 806]);
-    h.escapeTick();
-    assert.equal(h.urls.length, 9, "direct summary fallback finds the new 6v6 roster");
-    assert.equal(new URL(h.urls[8]).searchParams.get("accounts"), "701,702,703,704,705,706,801,802,803,804,805,806");
-    h.emit(teamRank(requestOf(h.urls[8]), [{ id: 701, badge: 42, points: 20850 }, { id: 801, badge: 74, points: 42025 }]));
-    assert.equal(h.find("SeasonalStatsTeamRank").visible, true);
-    assert.equal(h.find("SeasonalStatsTeamRankTeam1Name").text, "Sentinel II");
-    assert.equal(h.find("SeasonalStatsTeamRankTeam2Name").text, "Emissary IV");
 }
 
 /* ================= Scenario B: spectator / no pregame summary -> row probing ================= */
@@ -303,13 +283,13 @@ function teamRank(request, rows, xp = XP) {
 
     // ESC open on Friends tab: still nothing.
     h.hud.dynamicClasses.add("ShowEscapeMenu");
-    h.playersTab.selected = false; h.playersTabContents.selected = false;
+    h.setPlayersTab(false);
     h.escapeTick();
     assert.equal(h.activatedCount, 0, "no probing while the Friends tab is selected");
     assert.equal(h.urls.length, 0);
 
     // ESC open on Players tab: rows are probed via profile cards, then one team-rank request is sent.
-    h.playersTab.selected = true;
+    h.setPlayersTab(true);
     h.escapeTick();
     h.drainProbeTimers();
     assert.equal(h.dismissCount, 12, "each probed profile card is dismissed");
@@ -320,7 +300,7 @@ function teamRank(request, rows, xp = XP) {
         { id: 901, badge: 41, points: 19500 }, { id: 902, badge: 41, points: 19500 },
         { id: 1001, badge: 74, points: 42025 }
     ]));
-    assert.equal(h.find("SeasonalStatsTeamRank").visible, true, "spectator sees the team rank panel");
+    assert.equal(h.panelVisible(), true, "spectator sees the team rank panel");
     assert.equal(h.find("SeasonalStatsTeamRankTeam1Label").text, "The Hidden King");
     assert.equal(h.find("SeasonalStatsTeamRankTeam2Label").text, "The Archmother");
     assert.equal(h.find("SeasonalStatsTeamRankTeam1Name").text, "Sentinel I");
@@ -337,8 +317,8 @@ function teamRank(request, rows, xp = XP) {
     const team1 = [1101, 1102, 1103, 1104, 1105, 1106], team2 = [1201, 1202, 1203, 1204, 1205, 1206];
     h.setPlayersList([team1, team2], ["Alpha", "Beta"]);
     h.hud.dynamicClasses.add("ShowEscapeMenu");
-    h.playersTab.selected = true;
-    h.failOnceOn(h.mainOf(4)); // first attempt on row 4 returns no card
+    h.setPlayersTab(true);
+    h.failOnceOn(4); // first attempt on one row returns no card
     h.escapeTick();
     h.drainProbeTimers();
     assert.equal(h.activatedCount, 12, "first round dispatches all 12 rows once");
@@ -350,7 +330,7 @@ function teamRank(request, rows, xp = XP) {
     assert.equal(h.urls.length, 1, "roster completes after the retry round");
     assert.equal(new URL(h.urls[0]).searchParams.get("accounts"), team1.concat(team2).join(","));
     h.emit(teamRank(requestOf(h.urls[0]), [{ id: 1101, badge: 42, points: 20850 }, { id: 1201, badge: 42, points: 20850 }]));
-    assert.equal(h.find("SeasonalStatsTeamRank").visible, true);
+    assert.equal(h.panelVisible(), true);
     assert.equal(h.find("SeasonalStatsTeamRankTeam1Name").text, "Sentinel II");
     assert.equal(h.find("SeasonalStatsTeamRankTeam2Name").text, "Sentinel II");
 }
@@ -362,23 +342,22 @@ function teamRank(request, rows, xp = XP) {
     const team1 = [1301, 1302, 1303, 1304, 1305, 1306], team2 = [1401, 1402, 1403, 1404, 1405, 1406];
     h.setPlayersList([team1, team2], ["Alpha", "Beta"]);
     h.hud.dynamicClasses.add("ShowEscapeMenu");
-    h.playersTab.selected = true;
+    h.setPlayersTab(true);
     h.escapeTick();
-    // simulate only the first row being processed before ESC closes
-    const firstTimer = h.escapeQueue.findIndex((item) => item.delay !== 0.25);
-    assert.ok(firstTimer >= 0, "probe timer scheduled");
-    h.escapeQueue.splice(firstTimer, 1)[0].cb();
-    const secondTimer = h.escapeQueue.findIndex((item) => item.delay !== 0.25);
-    if (secondTimer >= 0) { h.escapeQueue.splice(secondTimer, 1)[0].cb(); }
+    // Process only the first two probe timers before ESC closes.
+    for (let i = 0; i < 2; i++) {
+        const timer = h.escapeQueue.findIndex((item) => item.delay !== 0.25);
+        assert.ok(timer >= 0, "probe timer scheduled");
+        h.escapeQueue.splice(timer, 1)[0].cb();
+    }
     const activatedBeforeClose = h.activatedCount;
     assert.ok(activatedBeforeClose >= 1, "at least one row was probed before closing ESC");
     h.hud.dynamicClasses.delete("ShowEscapeMenu");
     h.escapeTick();
     assert.equal(h.urls.length, 0, "aborted probe does not request ranks while ESC is closed");
     const activatedAfterAbort = h.activatedCount;
-    // stale probe timers must do nothing after the abort
-    h.escapeQueue.splice(0, h.escapeQueue.length, ...h.escapeQueue.filter((item) => item.delay === 0.25));
-    // reopen ESC: already learned rows are kept, remaining rows are probed
+    // Drop stale probe timers; they must do nothing after the abort anyway.
+    for (let i = h.escapeQueue.length - 1; i >= 0; i--) { if (h.escapeQueue[i].delay !== 0.25) { h.escapeQueue.splice(i, 1); } }
     h.hud.dynamicClasses.add("ShowEscapeMenu");
     h.advance(1500);
     h.escapeTick();
@@ -388,4 +367,4 @@ function teamRank(request, rows, xp = XP) {
     assert.equal(h.urls.length, 1, "roster completes after reopening ESC");
     assert.equal(new URL(h.urls[0]).searchParams.get("accounts"), team1.concat(team2).join(","));
 }
-console.log("PASS Escape-menu team rank panel: shared roster attribute, team labels, averages/rank mapping, cache, backoff, watchdog, summary fallback, spectator row probing with retries and abort.");
+console.log("PASS Escape-menu team rank panel: runtime-built UI above PlayersList, summary roster, team labels, averages/rank mapping, cache, backoff, watchdog, spectator row probing with retries and abort.");

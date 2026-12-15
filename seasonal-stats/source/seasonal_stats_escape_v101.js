@@ -1,11 +1,11 @@
 (function () {
     "use strict";
-    // Shows the average rank and rank points of both teams in the Escape menu -> Players tab.
+    // Zone: loaded from players_list.vxml (Escape menu -> Players tab), a layout that HUD packs
+    // such as HUD++ do not override. Builds the team-rank panel at runtime with $.CreatePanel,
+    // so no other addon layout needs to be replaced.
     // Roster sources, in order:
-    //   1) the 6v6 roster published on the UI root by seasonal_stats_roster.js from the pregame summary;
-    //   2) a direct read of the still-mounted pregame summary;
-    //   3) row-by-row profile-card probing in the Escape menu (works for spectators and late joiners).
-    var ROSTER_ATTRIBUTE = "seasonal_stats_roster_v1";
+    //   1) the pregame ranked summary, if this layout is already loaded before the match starts;
+    //   2) row-by-row profile-card probing in the Escape menu (works for spectators and late joiners).
     var PROBE_DELAYS = [0.05, 0.15, 0.3, 0.6];
     var root = $.GetContextPanel();
     var bridgeBase = "__BRIDGE_BASE__";
@@ -17,14 +17,8 @@
     var summary = null, nextSummaryLook = 0;
     var shownImages = { team1: "", team2: "" }, lastRenderKey = "";
     var probe = null, probeToken = 0, probeAccounts = {}, probeTries = {}, nextProbeAt = 0, probedRoster = null;
+    var ui = null, playersTabPanel = null, playersTabContentsPanel = null;
     function valid(panel) { return !!(panel && panel.IsValid && panel.IsValid()); }
-    function find(id) {
-        try { return root.FindChildTraverse ? root.FindChildTraverse(id) : null; } catch (ignore) { return null; }
-    }
-    function text(id, value) {
-        var panel = find(id);
-        if (valid(panel) && panel.text !== value) { panel.text = value; }
-    }
     function integer(value) { return typeof value === "number" && isFinite(value) && value >= 0 && value % 1 === 0; }
     function account(value) {
         value = String(value === undefined || value === null ? "" : value).trim();
@@ -74,6 +68,19 @@
         }
         return null;
     }
+    function escapeRoot() {
+        var panel = root, depth = 0;
+        while (valid(panel) && depth++ < 32) {
+            if (panel.paneltype === "CitadelHudEscapeMenu") { return panel; }
+            panel = parentOf(panel);
+        }
+        return documentRoot();
+    }
+    function findInEscape(id) {
+        var escape = escapeRoot();
+        if (!valid(escape) || !escape.FindChildTraverse) { return null; }
+        try { return escape.FindChildTraverse(id); } catch (ignore) { return null; }
+    }
     function menuOpen() {
         var hud = hudRoot();
         // While the Escape menu is closed the HTML bridge stays idle; requests start on ESC.
@@ -111,13 +118,6 @@
             seen[id] = true; b.push(id);
         }
         return { signature: a.join(",") + "|" + b.join(","), roster: { team1: a, team2: b } };
-    }
-    function parseSharedRoster(raw) {
-        if (typeof raw !== "string" || !raw.length || raw.length > 2048) { return null; }
-        var data;
-        try { data = JSON.parse(raw); } catch (ignore) { return null; }
-        if (!data || typeof data !== "object" || data.v !== 1) { return null; }
-        return buildRoster(data.team1, data.team2);
     }
     function panelAccount(panel) {
         if (!valid(panel)) { return ""; }
@@ -157,12 +157,10 @@
         } catch (ignore) { return null; }
         return buildRoster(readTeam(t1), readTeam(t2));
     }
-    // Escape menu -> Players list: two Team blocks with six CitadelPlayersListEntry rows each.
+    // Players list (this layout): two Team blocks with six CitadelPlayersListEntry rows each.
     function teamInfo() {
-        var list = find("PlayersList");
-        if (!valid(list)) { return null; }
         var teamsPanel = null;
-        try { teamsPanel = list.FindChildTraverse("Teams"); } catch (ignore) {}
+        try { teamsPanel = root.FindChildTraverse ? root.FindChildTraverse("Teams") : null; } catch (ignore) { teamsPanel = null; }
         if (!valid(teamsPanel)) { return null; }
         var teams = [], count = Math.min(childCount(teamsPanel), 4);
         for (var i = 0; i < count; i++) {
@@ -193,7 +191,9 @@
         };
     }
     function playersTabSelected() {
-        var items = [find("PlayersTab"), find("PlayersTabContents")];
+        if (!valid(playersTabPanel)) { playersTabPanel = findInEscape("PlayersTab"); }
+        if (!valid(playersTabContentsPanel)) { playersTabContentsPanel = findInEscape("PlayersTabContents"); }
+        var items = [playersTabPanel, playersTabContentsPanel];
         for (var i = 0; i < items.length; i++) {
             var item = items[i];
             if (valid(item) && typeof item.IsSelected === "function") {
@@ -370,9 +370,93 @@
         probe = { token: token, info: info, queue: queue, cursor: 0, current: null };
         probeNextRow(token);
     }
+    // ---------- runtime-built panel (no layout override needed) ----------
+    function applyStyle(panel, styles) {
+        if (!valid(panel) || !panel.style) { return; }
+        for (var key in styles) {
+            if (Object.prototype.hasOwnProperty.call(styles, key)) {
+                try { panel.style[key] = styles[key]; } catch (ignore) {}
+            }
+        }
+    }
+    function createPanel(type, parent, id, styles) {
+        if (!valid(parent)) { return null; }
+        var panel = null;
+        try { panel = $.CreatePanel(type, parent, id); } catch (ignore) { panel = null; }
+        if (!valid(panel)) { return null; }
+        try { panel.hittest = false; } catch (ignore) {}
+        if (styles) { applyStyle(panel, styles); }
+        return panel;
+    }
+    function buildUi() {
+        if (ui && valid(ui.panel)) { return ui; }
+        var host = parentOf(root);
+        if (!valid(host)) { return null; }
+        var panel = createPanel("Panel", host, "SeasonalStatsTeamRank", {
+            flowChildren: "right", width: "400px", horizontalAlign: "right", marginRight: "16px", marginBottom: "8px",
+            visibility: "collapse"
+        });
+        if (!valid(panel)) { return null; }
+        function buildCard(side, caption, color, radius) {
+            var card = createPanel("Panel", panel, "SeasonalStatsTeamRank" + side + "Card", {
+                flowChildren: "down", width: "50%", padding: "5px 10px", backgroundColor: "#10130de6",
+                borderRadius: radius, borderLeft: "3px solid " + color
+            });
+            var label = createPanel("Label", card, "SeasonalStatsTeamRank" + side + "Label", {
+                fontSize: "10px", fontWeight: "bold", letterSpacing: "0.5px", color: color, width: "100%",
+                textOverflow: "ellipsis", whiteSpace: "nowrap"
+            });
+            if (valid(label)) { try { label.text = caption; } catch (ignore) {} }
+            var row = createPanel("Panel", card, "SeasonalStatsTeamRank" + side + "Row", {
+                flowChildren: "right", width: "100%", marginTop: "2px"
+            });
+            var image = createPanel("Image", row, "SeasonalStatsTeamRank" + side + "Image", {
+                width: "28px", height: "24px", marginRight: "6px", verticalAlign: "center", visibility: "collapse"
+            });
+            var column = createPanel("Panel", row, "SeasonalStatsTeamRank" + side + "Column", {
+                flowChildren: "down", width: "fill-parent-flow(1.0)", verticalAlign: "center"
+            });
+            var name = createPanel("Label", column, "SeasonalStatsTeamRank" + side + "Name", {
+                fontSize: "13px", fontWeight: "bold", color: "#ffefd7", width: "100%",
+                textOverflow: "ellipsis", whiteSpace: "nowrap"
+            });
+            if (valid(name)) { try { name.text = "—"; } catch (ignore) {} }
+            var points = createPanel("Label", column, "SeasonalStatsTeamRank" + side + "Points", {
+                fontSize: "11px", color: "#ffefd7a6", width: "100%", whiteSpace: "nowrap"
+            });
+            return { card: card, label: label, image: image, name: name, points: points };
+        }
+        var team1 = buildCard("Team1", "КОМАНДА 1", "#fbdca0", "4px 0px 0px 4px");
+        var team2 = buildCard("Team2", "КОМАНДА 2", "#bdcbff", "0px 4px 4px 0px");
+        if (host.MoveChildBefore) {
+            try { host.MoveChildBefore(panel, root); } catch (ignore) {}
+        }
+        var escape = escapeRoot(), bridgePanel = null;
+        if (valid(escape)) {
+            bridgePanel = createPanel("CitadelHTMLPanel", escape, "SeasonalStatsRankBridge", {
+                width: "260px", height: "24px", visibility: "collapse"
+            });
+            if (valid(bridgePanel)) { try { bridgePanel.visible = false; } catch (ignore) {} }
+        }
+        ui = { panel: panel, team1: team1, team2: team2, bridge: bridgePanel };
+        return ui;
+    }
+    function setComponent(component, name, value) {
+        if (valid(component) && component.text !== value) {
+            try { component.text = value; } catch (ignore) {}
+        }
+    }
+    function setComponentImage(component, url, slot) {
+        if (!valid(component) || shownImages[slot] === url) { return; }
+        shownImages[slot] = url;
+        try { component.SetImage(url); component.style.visibility = "visible"; } catch (ignore) {
+            try { component.style.visibility = "collapse"; } catch (ignore2) {}
+        }
+    }
     function resolveBridge() {
         if (valid(bridge)) { return bridge; }
-        bridge = find("SeasonalStatsRankBridge");
+        var built = buildUi();
+        bridge = built && valid(built.bridge) ? built.bridge : null;
         if (valid(bridge)) {
             $.RegisterEventHandler("HTMLTitle", bridge, function () { accept(arguments.length > 1 ? arguments[1] : arguments[0]); });
             $.RegisterEventHandler("HTMLURLChanged", bridge, function () {
@@ -422,6 +506,7 @@
         render();
     }
     function fetchRanks() {
+        buildUi();
         if (!signature || !roster || pending) { return; }
         var ids = roster.team1.concat(roster.team2);
         var token = ++generation;
@@ -487,14 +572,9 @@
         }
         return names;
     }
-    function setImage(id, url, slot) {
-        if (shownImages[slot] === url) { return; }
-        var image = find(id);
-        if (!valid(image)) { return; }
-        shownImages[slot] = url;
-        try { image.SetImage(url); image.visible = true; } catch (ignore) { image.visible = false; }
-    }
     function render() {
+        var built = buildUi();
+        if (!built) { return; }
         var view = currentView();
         var show = !!view;
         if (view) {
@@ -503,20 +583,20 @@
                 names[1] + "|" + view.team2.name + "|" + view.team2.average;
             if (key !== lastRenderKey) {
                 lastRenderKey = key;
-                text("SeasonalStatsTeamRankTeam1Label", names[0]);
-                text("SeasonalStatsTeamRankTeam2Label", names[1]);
-                text("SeasonalStatsTeamRankTeam1Name", view.team1.name);
-                text("SeasonalStatsTeamRankTeam1Points", view.team1.points);
-                text("SeasonalStatsTeamRankTeam2Name", view.team2.name);
-                text("SeasonalStatsTeamRankTeam2Points", view.team2.points);
-                setImage("SeasonalStatsTeamRankTeam1Image", view.team1.image, "team1");
-                setImage("SeasonalStatsTeamRankTeam2Image", view.team2.image, "team2");
+                setComponent(built.team1.label, "label", names[0]);
+                setComponent(built.team2.label, "label", names[1]);
+                setComponent(built.team1.name, "name", view.team1.name);
+                setComponent(built.team1.points, "points", view.team1.points);
+                setComponent(built.team2.name, "name", view.team2.name);
+                setComponent(built.team2.points, "points", view.team2.points);
+                setComponentImage(built.team1.image, view.team1.image, "team1");
+                setComponentImage(built.team2.image, view.team2.image, "team2");
             }
         } else if (lastRenderKey !== "hidden") {
             lastRenderKey = "hidden";
         }
-        var panel = find("SeasonalStatsTeamRank");
-        if (valid(panel) && panel.visible !== show) { panel.visible = show; }
+        var wantedVisibility = show ? "visible" : "collapse";
+        try { if (built.panel.style.visibility !== wantedVisibility) { built.panel.style.visibility = wantedVisibility; } } catch (ignore) {}
     }
     function applyRoster(next) {
         roster = next.roster; signature = next.signature;
@@ -530,22 +610,17 @@
         lastRenderKey = "";
     }
     function readRoster() {
-        var doc = documentRoot(), shared = null;
-        if (valid(doc)) {
-            try { shared = parseSharedRoster(doc.GetAttributeString(ROSTER_ATTRIBUTE, "")); } catch (ignore) { shared = null; }
-        }
-        if (shared) { return shared; }
-        // Fallback 2: the pregame summary may still be mounted while the Escape layout is already loaded.
+        // Source 1: pregame ranked summary, if this layout was already alive before the match started.
         var hud = hudRoot();
         if (valid(hud)) {
             if (!valid(summary) && Date.now() >= nextSummaryLook) {
                 try { summary = hud.FindChildTraverse ? hud.FindChildTraverse("RankedPlayerSummary") : null; } catch (ignore) { summary = null; }
-                nextSummaryLook = Date.now() + (roster ? 2000 : 250);
+                nextSummaryLook = Date.now() + (roster ? 5000 : 250);
             }
             var direct = valid(summary) ? readSummaryRoster(summary) : null;
             if (direct) { return direct; }
         }
-        // Fallback 3: roster learned by probing the Escape menu player rows.
+        // Source 2: roster learned by probing the Escape menu player rows.
         return probedRoster;
     }
     function poll() {
@@ -583,6 +658,7 @@
     }
     function tick() {
         if (!valid(root)) { return; }
+        try { buildUi(); } catch (ignore) {}
         try { poll(); } catch (ignore) {}
         $.Schedule(0.25, tick);
     }
